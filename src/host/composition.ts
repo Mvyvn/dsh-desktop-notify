@@ -12,7 +12,12 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Runtime, StatusSnapshot } from '../shared/contract.ts'
+import {
+  ROUTES,
+  type Runtime,
+  type SelfCheckSnapshot,
+  type StatusSnapshot,
+} from '../shared/contract.ts'
 import type { ClickTarget } from '../shared/target.ts'
 import { PLUGIN_VERSION } from '../shared/version.ts'
 import { type Activator, createActivator } from './activator.ts'
@@ -21,6 +26,8 @@ import { currentRuntime } from './desktop.ts'
 import type { HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
 import { createLauncher } from './launcher.ts'
+import { ClickLedger, targetKindOfDetail } from './ledger.ts'
+import { createSafeLogger } from './logger.ts'
 import { Metrics } from './metrics.ts'
 import type { NotificationBackend } from './native/backend.ts'
 import { selectBackend } from './native/select.ts'
@@ -37,6 +44,7 @@ import { type RouteHandlers, registerRoutes } from './routes/index.ts'
 import { createPageReportHandler } from './routes/pages.ts'
 import { createStatusHandler } from './routes/status.ts'
 import { createSwHandler } from './routes/sw.ts'
+import { buildSelfCheck } from './self-check.ts'
 import { startSessions } from './sessions.ts'
 import { SseHub } from './sse-channel.ts'
 import { createSwAssetLoader } from './sw-asset.ts'
@@ -52,6 +60,9 @@ export interface Composition {
   readonly entry: EntryUrlCapture
   readonly activator: Activator
   readonly notifier: Notifier
+  selfCheck(): SelfCheckSnapshot
+  /** Await the one startup read the self-check needs, then report. */
+  selfCheckReady(): Promise<SelfCheckSnapshot>
   dispose(): Promise<void>
 }
 
@@ -104,8 +115,19 @@ function lazyTokenService(secret: Uint8Array, origin: () => string): TokenServic
 export async function compose(ctx: HostContext, config: PluginConfig): Promise<Composition> {
   const now = Date.now
   const startedAtMs = now()
-  const logger: LoggerLike = ctx.logger
+  const logger: LoggerLike = createSafeLogger(ctx.logger)
   const root = packageRootFrom(import.meta.url)
+  const stateDir = join(resolveHome(ctx), 'state', 'dsh-desktop-notify')
+  const ledger = new ClickLedger({ path: join(stateDir, 'clicks.jsonl') })
+  const swLoader = createSwAssetLoader(serviceWorkerPath(root))
+  let swAssetAvailable = false
+  const swAssetReady = swLoader().then(
+    (asset) => {
+      swAssetAvailable = asset !== null
+      return asset !== null
+    },
+    () => false,
+  )
 
   const secretResult = await loadOrCreateSecret(tokenKeyPath(resolveHome(ctx)))
   const token = lazyTokenService(secretResult.secret, () => ctx.webServer.getOrigin())
@@ -183,6 +205,21 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       }),
     'dsh-desktop-notify: entry-url capture',
   )
+  ctx.effect(
+    () =>
+      ctx.on('webserver/request', (req, _res, next) => {
+        try {
+          if (typeof req.url === 'string') {
+            entry.captureRequest(`${ctx.webServer.getOrigin()}${req.url}`)
+          }
+        } catch {
+          // The listener runs before the network reply; a malformed URL is
+          // simply not the credential exchange.
+        }
+        return next()
+      }),
+    'dsh-desktop-notify: entry-url request capture',
+  )
 
   const reportLimiter = createRateLimiter({ windowMs: 60_000, limit: 120 })
   const ackLimiter = createRateLimiter({ windowMs: 60_000, limit: 120 })
@@ -206,24 +243,15 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       })),
       native: { backend: backend?.kind ?? 'none', available: nativeAvailable },
       counters: metrics.snapshot(),
-      selfCheck: {
-        ok: !secretResult.degraded,
-        checks: [
-          {
-            name: 'token-key',
-            ok: !secretResult.degraded,
-            ...(secretResult.reason === undefined ? {} : { detail: secretResult.reason }),
-          },
-        ],
-      },
+      selfCheck: selfCheckFacts(),
       entryUrl: entry.available,
-      recentClicks: [],
+      recentClicks: ledger.recent(),
     }
   }
 
   const handlers: RouteHandlers = {
     status: createStatusHandler(snapshot),
-    sw: createSwHandler(createSwAssetLoader(serviceWorkerPath(root)), logger),
+    sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub),
     'pages-report': createPageReportHandler({ registry, limiter: reportLimiter, now, logger }),
     click: createClickHandler({
@@ -246,10 +274,32 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       limiter: ackLimiter,
       now,
       logger,
-      onAck: () => {
+      onAck: (ack) => {
         metrics.increment('clicks')
+        void ledger.record({
+          clickId: ack.clickId,
+          entry: ack.entry,
+          result: ack.result,
+          targetKind: targetKindOfDetail(ack.detail),
+          pageId: null,
+          atMs: now(),
+        })
       },
     }),
+  }
+
+  function selfCheckFacts(): SelfCheckSnapshot {
+    return buildSelfCheck({
+      version: PLUGIN_VERSION,
+      dshVersion: resolveDshVersion(ctx),
+      tokenDegraded: secretResult.degraded,
+      routeCount: Object.keys(handlers).length,
+      expectedRoutes: ROUTES.length - 1,
+      swAsset: swAssetAvailable,
+      nativeBackend: backend?.kind ?? 'none',
+      nativeAvailable,
+      entryUrl: entry.available,
+    })
   }
   registerRoutes(ctx, { handlers, logger })
   startSessions(ctx, notifier, logger)
@@ -271,6 +321,11 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     entry,
     activator,
     notifier,
+    selfCheck: selfCheckFacts,
+    selfCheckReady: async () => {
+      await swAssetReady
+      return selfCheckFacts()
+    },
     dispose: async () => {
       hub.closeAll('shutdown')
       entry.reset()

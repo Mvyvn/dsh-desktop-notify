@@ -5,10 +5,11 @@
  * Authenticated deep links for the web runtime.
  *
  * DSH publishes a process-lifetime entry URL carrying its startup token via
- * `webserver/entry-url`. This module keeps the first same-origin entry in
- * memory only and appends the notification target as a fragment. When no
- * entry was captured it falls back to the bare origin; the page then reaches
- * DSH only if the browser already holds a cookie.
+ * `webserver/entry-url`. A plugin that activates after the web app has already
+ * emitted that event cannot hear it, so the same credential is also captured
+ * from the first root request that still carries `?token=` (the browser's
+ * exchange of the printed URL for a cookie). Both paths keep the URL in memory
+ * only and append the notification target as a fragment.
  *
  * The entry URL is a full access credential: it is never written to a log,
  * the ledger, a notification, or the status body.
@@ -64,6 +65,27 @@ export class EntryUrlCapture {
       this.captured = entry.url
       return
     }
+  }
+
+  /**
+   * Keep the credential from the browser's root-token exchange.
+   *
+   * This is the fallback for a plugin activated after the web app published
+   * its entry URL. Only a root request carrying the process token qualifies;
+   * ordinary page traffic and non-root paths are ignored.
+   */
+  captureRequest(raw: string): void {
+    if (this.captured !== undefined) return
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      return
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+    if (url.pathname !== '/' || !url.searchParams.has('token')) return
+    if (url.username !== '' || url.password !== '') return
+    this.captured = url.toString()
   }
 
   /** Whether a credential-bearing entry is held. */

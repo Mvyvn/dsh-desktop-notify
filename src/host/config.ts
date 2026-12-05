@@ -15,6 +15,8 @@ export const SILENCE_MODES = ['session', 'tab', 'never'] as const
 
 /** User-visible plugin configuration. */
 export interface PluginConfig {
+  /** Master switch; `false` keeps the routes but sends no notification. */
+  readonly enabled: boolean
   /** When a notification is withheld. */
   readonly silence: (typeof SILENCE_MODES)[number]
   /** Whether the native backend may be used when no page is attached. */
@@ -25,9 +27,16 @@ export interface PluginConfig {
 
 const ConfigSchema = z
   .object({
+    enabled: z.boolean().default(true),
     silence: z.enum(SILENCE_MODES).default('session'),
     native: z.boolean().default(true),
     debug: z.boolean().default(false),
+    // v2 keys kept as accepted-but-ignored so an existing profile patch still
+    // boots. Per-kind routing and LED settings have no v3 equivalent.
+    types: z.array(z.unknown()).optional(),
+    ledEnabled: z.boolean().optional(),
+    ledBuzzer: z.boolean().optional(),
+    ledBrightness: z.number().optional(),
   })
   .strict()
 
@@ -46,5 +55,10 @@ export function parseConfig(raw: unknown): PluginConfig {
       .join('; ')
     throw new Error(`dsh-desktop-notify: invalid config: ${detail}`)
   }
-  return parsed.data
+  return {
+    enabled: parsed.data.enabled,
+    silence: parsed.data.silence,
+    native: parsed.data.native,
+    debug: parsed.data.debug,
+  }
 }

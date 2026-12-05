@@ -174,6 +174,30 @@ export function apply(rawCtx: unknown): void {
     navigator.serviceWorker.addEventListener('message', onWorkerMessage)
   }
 
+  // Browsers only grant notification permission from a user gesture. Ask once
+  // on the first interaction instead of dropping every delivery silently when
+  // the permission is still `default`; a denied or dismissed prompt is never
+  // re-asked by this page load.
+  const requestPermission = (): void => {
+    if (
+      runtime === 'web' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'default'
+    ) {
+      void Notification.requestPermission().catch(() => undefined)
+    }
+    window.removeEventListener('pointerdown', requestPermission)
+    window.removeEventListener('keydown', requestPermission)
+  }
+  if (
+    runtime === 'web' &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'default'
+  ) {
+    window.addEventListener('pointerdown', requestPermission)
+    window.addEventListener('keydown', requestPermission)
+  }
+
   // A link opened by the OS carries its target in the fragment; consume it
   // once and remove only this plugin's key so a reload does not navigate again.
   const initialTarget = readDeepLink(location.hash)
@@ -198,6 +222,8 @@ export function apply(rawCtx: unknown): void {
       if (runtime === 'web' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onWorkerMessage)
       }
+      window.removeEventListener('pointerdown', requestPermission)
+      window.removeEventListener('keydown', requestPermission)
     },
     'dsh-desktop-notify: browser half',
   )

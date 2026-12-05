@@ -69,6 +69,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
 
   return {
     async notify(intent) {
+      if (!deps.config.enabled) {
+        return { lane: 'silent', delivered: false, reason: 'disabled' }
+      }
       const lane = decideLane({
         runtime: deps.runtime(),
         sessionId: sessionIdOf(intent.target),

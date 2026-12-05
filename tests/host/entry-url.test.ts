@@ -53,6 +53,29 @@ describe('EntryUrlCapture', () => {
     )
   })
 
+  it('keeps the credential from the browser root-token exchange', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.captureRequest(`${origin}/?token=startup`)
+    expect(capture.available).toBe(true)
+    expect(capture.deepLink({ kind: 'session', sessionId: 's-1' })).toBe(
+      `${origin}/?token=startup#${DEEP_LINK_KEY}=session%3As-1`,
+    )
+  })
+
+  it('ignores non-root, tokenless, and foreign-scheme requests', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.captureRequest(`${origin}/settings?token=x`)
+    capture.captureRequest(`${origin}/`)
+    capture.captureRequest('file:///tmp/x?token=x')
+    expect(capture.available).toBe(false)
+  })
+
+  it('does not overwrite an entry captured from the event', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.capture(`${origin}/`, [{ label: 'event', url: `${origin}/?token=event`, open: true }])
+    capture.captureRequest(`${origin}/?token=request`)
+    expect(capture.deepLink({ kind: 'none' })).toContain('token=event')
+  })
   it('forgets the credential on reset', () => {
     const capture = new EntryUrlCapture(() => origin)
     capture.capture(`${origin}/`, [{ label: 'x', url: `${origin}/?token=x`, open: true }])

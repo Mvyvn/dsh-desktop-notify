@@ -72,8 +72,14 @@ afterEach(async () => {
 
 describe('parseConfig', () => {
   it('applies defaults and accepts explicit values', () => {
-    expect(parseConfig(undefined)).toEqual({ silence: 'session', native: true, debug: false })
+    expect(parseConfig(undefined)).toEqual({
+      enabled: true,
+      silence: 'session',
+      native: true,
+      debug: false,
+    })
     expect(parseConfig({ silence: 'tab', native: false })).toEqual({
+      enabled: true,
       silence: 'tab',
       native: false,
       debug: false,
@@ -84,6 +90,18 @@ describe('parseConfig', () => {
     expect(() => parseConfig({ silense: 'tab' })).toThrow(/silense/)
     expect(() => parseConfig({ silence: 'sometimes' })).toThrow(/silence/)
     expect(() => parseConfig({ native: 'yes' })).toThrow(/native/)
+  })
+
+  it('accepts a v2 profile patch without enabling v2 behavior', () => {
+    const config = parseConfig({
+      enabled: true,
+      debug: false,
+      types: [{ kind: 'task', enabled: true, silence: 'session' }],
+      ledEnabled: true,
+      ledBuzzer: true,
+      ledBrightness: 75,
+    })
+    expect(config).toEqual({ enabled: true, silence: 'session', native: true, debug: false })
   })
 })
 

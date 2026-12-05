@@ -26,7 +26,7 @@ const logger: LoggerLike = {
   error: () => undefined,
 }
 
-const config: PluginConfig = { silence: 'session', native: true, debug: false }
+const config: PluginConfig = { enabled: true, silence: 'session', native: true, debug: false }
 const intent: NotificationIntent = {
   kind: 'turn-end',
   target: { kind: 'session', sessionId: 'session-a' },
@@ -157,6 +157,14 @@ describe('createNotifier', () => {
     const outcome = await test.notifier.notify(intent)
     expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'registration-failed' })
     expect(test.metrics.snapshot().dropped).toBe(1)
+  })
+
+  it('honors the master switch before choosing a lane', async () => {
+    const test = setup('web', { enabled: false })
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'silent', delivered: false, reason: 'disabled' })
+    expect(test.hub.send).not.toHaveBeenCalled()
+    expect(test.backend.show).not.toHaveBeenCalled()
   })
 
   it('honors the native toggle', async () => {

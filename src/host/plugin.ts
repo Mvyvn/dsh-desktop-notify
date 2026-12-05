@@ -38,9 +38,25 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
       'dsh-desktop-notify: composition',
     )
     ctx.logger.info(
-      { version: PLUGIN_VERSION, silence: config.silence, native: config.native },
+      {
+        version: PLUGIN_VERSION,
+        enabled: config.enabled,
+        silence: config.silence,
+        native: config.native,
+      },
       'plugin.started',
     )
+    const check = await composition.selfCheckReady()
+    ctx.logger.info(
+      { ok: check.ok, failed: check.checks.filter((item) => !item.ok).map((item) => item.name) },
+      'selfcheck.result',
+    )
+    if (!check.ok) {
+      ctx.logger.warn(
+        { failed: check.checks.filter((item) => !item.ok).map((item) => item.name) },
+        'selfcheck.failed',
+      )
+    }
   } catch (error) {
     ctx.logger.error(
       { version: PLUGIN_VERSION, error: error instanceof Error ? error.name : 'unknown' },
