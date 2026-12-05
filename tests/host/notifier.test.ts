@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+import { describe, expect, it, vi } from 'vitest'
+import type { NotificationIntent } from '../../src/domain/notification.ts'
+import type { PluginConfig } from '../../src/host/config.ts'
+import type { LoggerLike } from '../../src/host/dsh.ts'
+import { EntryUrlCapture } from '../../src/host/entry-url.ts'
+import { Metrics } from '../../src/host/metrics.ts'
+import type { NotificationBackend } from '../../src/host/native/backend.ts'
+import { createNotifier, type NativePort } from '../../src/host/notifier.ts'
+import { PageRegistry } from '../../src/host/page-registry.ts'
+import type { SseHub } from '../../src/host/sse-channel.ts'
+import { createTokenService } from '../../src/host/token.ts'
+import type { Runtime } from '../../src/shared/contract.ts'
+import { makePageId } from '../../src/shared/ids.ts'
+
+const NOW = 1_767_225_600_000
+const ORIGIN = 'http://127.0.0.1:3080'
+const pageId = makePageId(() => 0x12 / 256)
+
+const logger: LoggerLike = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+}
+
+const config: PluginConfig = { silence: 'session', native: true, debug: false }
+const intent: NotificationIntent = {
+  kind: 'turn-end',
+  target: { kind: 'session', sessionId: 'session-a' },
+  title: '回复已完成',
+  body: '会话 的本轮回复已完成。',
+}
+
+function setup(runtime: Runtime = 'web', overrides: Partial<PluginConfig> = {}) {
+  let current = runtime
+  const registry = new PageRegistry({ now: () => NOW })
+  const hub = { send: vi.fn(() => true) } as unknown as SseHub & { send: ReturnType<typeof vi.fn> }
+  const backend = {
+    kind: 'win32-toast',
+    probe: vi.fn(async () => true),
+    show: vi.fn(async () => ({ ok: true as const })),
+    dispose: vi.fn(async () => undefined),
+  } as unknown as NotificationBackend & { show: ReturnType<typeof vi.fn> }
+  const native: NativePort = { backend, ensureAvailable: async () => true }
+  const token = createTokenService({
+    secret: new Uint8Array(32).fill(9),
+    audience: ORIGIN,
+    now: () => NOW,
+    random: (bytes) => new Uint8Array(bytes).fill(2),
+  })
+  const entry = new EntryUrlCapture(() => ORIGIN)
+  const metrics = new Metrics()
+  const notifier = createNotifier({
+    registry,
+    hub,
+    token,
+    entry,
+    metrics,
+    native,
+    config: { ...config, ...overrides },
+    now: () => NOW,
+    log: logger,
+    runtime: () => current,
+    origin: () => ORIGIN,
+  })
+  return {
+    registry,
+    hub,
+    backend,
+    token,
+    metrics,
+    notifier,
+    setRuntime: (next: Runtime) => {
+      current = next
+    },
+  }
+}
+
+function attach(registry: PageRegistry, sessionId: string | null, focused = true): void {
+  registry.attach(pageId)
+  registry.report(pageId, {
+    seq: 1,
+    focused,
+    visibility: 'visible',
+    sessionId,
+    path: '/',
+    runtime: 'web',
+  })
+}
+
+describe('createNotifier', () => {
+  it('uses the native lane when no page is attached', async () => {
+    const test = setup()
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: true })
+    expect(test.hub.send).not.toHaveBeenCalled()
+    expect(test.backend.show).toHaveBeenCalledTimes(1)
+    const item = test.backend.show.mock.calls[0]?.[0] as {
+      activationUrl: string
+      tag: string
+      targetKind: string
+    }
+    expect(item.activationUrl).toBe(
+      `${ORIGIN}/dnotify/activate?t=${encodeURIComponent(test.token.issue(intent.target))}`,
+    )
+    expect(item.tag).toMatch(/^ddn:d_[0-9a-f]{16}$/)
+    expect(item.targetKind).toBe('session')
+    expect(test.metrics.snapshot()).toMatchObject({ deliveries: 1, native: 1, browser: 0 })
+  })
+
+  it('uses the browser lane when a page is watching another session', async () => {
+    const test = setup()
+    attach(test.registry, 'session-b')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'browser', delivered: true })
+    expect(test.backend.show).not.toHaveBeenCalled()
+    const delivery = test.hub.send.mock.calls[0]?.[1] as { target: unknown; title: string }
+    expect(delivery.target).toEqual(intent.target)
+    expect(delivery.title).toBe(intent.title)
+    expect(test.metrics.snapshot()).toMatchObject({ deliveries: 1, browser: 1, native: 0 })
+  })
+
+  it('silences the session the user is watching', async () => {
+    const test = setup()
+    attach(test.registry, 'session-a')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'silent', delivered: false, reason: 'watching-session' })
+    expect(test.hub.send).not.toHaveBeenCalled()
+    expect(test.backend.show).not.toHaveBeenCalled()
+    expect(test.metrics.snapshot().deliveries).toBe(0)
+  })
+
+  it('uses the native lane on desktop even with a page attached', async () => {
+    const test = setup('desktop')
+    attach(test.registry, 'session-b')
+    await test.notifier.notify(intent)
+    expect(test.backend.show).toHaveBeenCalledTimes(1)
+    expect(test.hub.send).not.toHaveBeenCalled()
+  })
+
+  it('drops a failed browser write instead of falling back to native', async () => {
+    const test = setup()
+    attach(test.registry, 'session-b')
+    test.hub.send.mockReturnValue(false)
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'browser', delivered: false, reason: 'page-gone' })
+    expect(test.backend.show).not.toHaveBeenCalled()
+    expect(test.metrics.snapshot().dropped).toBe(1)
+  })
+
+  it('reports a native failure without throwing', async () => {
+    const test = setup()
+    test.backend.show.mockResolvedValue({ ok: false, reason: 'registration-failed' })
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'registration-failed' })
+    expect(test.metrics.snapshot().dropped).toBe(1)
+  })
+
+  it('honors the native toggle', async () => {
+    const disabled = setup('web', { native: false })
+    const outcome = await disabled.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'native-disabled' })
+    expect(disabled.backend.show).not.toHaveBeenCalled()
+    expect(disabled.metrics.snapshot().dropped).toBe(1)
+  })
+
+  it('drops when no native backend is installed', async () => {
+    const test = setup()
+    const noBackend = createNotifier({
+      registry: test.registry,
+      hub: test.hub,
+      token: test.token,
+      entry: new EntryUrlCapture(() => ORIGIN),
+      metrics: test.metrics,
+      native: { backend: null, ensureAvailable: async () => true },
+      config,
+      now: () => NOW,
+      log: logger,
+      runtime: () => 'web',
+      origin: () => ORIGIN,
+    })
+    expect(await noBackend.notify(intent)).toEqual({
+      lane: 'native',
+      delivered: false,
+      reason: 'backend-missing',
+    })
+  })
+
+  it('drops when the native probe never becomes available', async () => {
+    const test = setup()
+    const offline = createNotifier({
+      registry: test.registry,
+      hub: test.hub,
+      token: test.token,
+      entry: new EntryUrlCapture(() => ORIGIN),
+      metrics: test.metrics,
+      native: { backend: test.backend, ensureAvailable: async () => false },
+      config,
+      now: () => NOW,
+      log: logger,
+      runtime: () => 'web',
+      origin: () => ORIGIN,
+    })
+    const outcome = await offline.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'unavailable' })
+    expect(test.backend.show).not.toHaveBeenCalled()
+  })
+})

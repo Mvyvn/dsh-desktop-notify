@@ -107,13 +107,15 @@ describe('asHostContext', () => {
 })
 
 describe('plugin load', () => {
-  it('registers the five exact routes plus the deny fallback and logs plugin.started', async () => {
+  it('registers every implemented exact route plus the deny fallback and logs plugin.started', async () => {
     const dir = await home()
     const test = harness(dir)
     await apply(test.ctx, { silence: 'tab' })
     const exact = test.routes.filter((route) => route.kind === 'exact')
     expect(exact.map((route) => route.path).sort()).toEqual([
       '/dnotify/ack',
+      '/dnotify/activate',
+      '/dnotify/click',
       '/dnotify/events',
       '/dnotify/pages/report',
       '/dnotify/status',

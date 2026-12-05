@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The Windows toast backend.
+ *
+ * Two Windows facts shape this module. An unpackaged process has no package
+ * identity, so its AppUserModelId must exist under HKCU before the toast
+ * manager will show anything for it. A toast click activates a protocol
+ * handler in another process, so `dsh-notify:` is registered once to a fixed
+ * PowerShell command that forwards the capability token to the host instead
+ * of letting the shell open a browser tab.
+ *
+ * WinRT has no dependency-free binding for Node, so each toast is shown by a
+ * short-lived PowerShell process. The toast XML travels on that process's
+ * stdin and never on its command line: local processes can read command
+ * lines, and the XML carries the notification text. The helper script itself
+ * is a constant, written once to a private temp directory and removed on
+ * dispose; no user text is ever written into it.
+ */
+
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ROUTE_PREFIX } from '../../shared/contract.ts'
+import type { BackendResult, NotificationBackend, NotificationItem } from './backend.ts'
+
+/** HKCU key that gives the unpackaged process a display identity. */
+const APP_ID = 'DSH'
+
+/** Name shown above a toast; changing it does not change the history identity. */
+const APP_DISPLAY_NAME = 'DeepSeek Harness'
+
+/** Protocol the toast launch uses; the handler is a fixed PowerShell command. */
+const CLICK_SCHEME = 'dsh-notify'
+
+/** Longest activation URL accepted into a toast; keeps the registry value and XML bounded. */
+const ACTIVATION_URL_MAX = 2048
+
+/** Every child process gets a timeout; a stuck COM call must not accumulate. */
+const PROCESS_TIMEOUT_MS = 10_000
+
+/** Registry reads and writes are local and cheap; still bounded. */
+const REGISTRY_TIMEOUT_MS = 5_000
+
+/** Captured stdout is diagnostic only, so it stays bounded. */
+const OUTPUT_CAP = 8 * 1024
+
+const HELPER_FILE = 'toast.ps1'
+
+/** Temp directory prefix; dispose only deletes a directory carrying it. */
+const HELPER_DIRECTORY_PREFIX = 'dsh-ddn-'
+
+/** Toast tags are identifiers, not user text; the cap is the Windows tag limit. */
+const TAG_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
+
+const POWERSHELL_FLAGS = [
+  '-NoProfile',
+  '-NonInteractive',
+  '-WindowStyle',
+  'Hidden',
+  '-ExecutionPolicy',
+  'Bypass',
+] as const
+
+const CLICK_SCRIPT_URL = new URL('../../../assets/notify-click.ps1', import.meta.url)
+
+/**
+ * The helper runs once per toast. It is ASCII-only on purpose: Windows
+ * PowerShell 5.1 reads a BOM-less script with the ANSI code page, so a
+ * non-ASCII constant would be mangled before it ever reached WinRT.
+ */
+const TOAST_HELPER_SCRIPT = `param(
+  [string]$Aumid = 'DSH',
+  [string]$Tag = '',
+  [switch]$Probe
+)
+$ErrorActionPreference = 'Stop'
+try {
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::GetDefault().CreateToastNotifier($Aumid)
+  if ($Probe) {
+    [Console]::Out.WriteLine('probe-ok')
+    exit 0
+  }
+  $stdinStream = [Console]::OpenStandardInput()
+  $reader = New-Object System.IO.StreamReader($stdinStream, (New-Object System.Text.UTF8Encoding $false))
+  $xmlText = $reader.ReadToEnd()
+  $reader.Dispose()
+  if ([string]::IsNullOrWhiteSpace($xmlText)) { throw 'empty toast xml' }
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $xml.LoadXml($xmlText)
+  $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+  if ($Tag.Length -gt 0) { $toast.Tag = $Tag }
+  $notifier.Show($toast)
+  [Console]::Out.WriteLine('shown')
+  exit 0
+} catch {
+  [Console]::Error.WriteLine('toast-helper: ' + $_.Exception.GetType().Name)
+  exit 1
+}
+`
+
+/** One value the backend must write for a toast to be shown and clicked. */
+export interface RegistryWrite {
+  /** Full HKCU key path understood by `reg.exe`. */
+  readonly key: string
+  /** Value name, or `null` for a key's default value. */
+  readonly value: string | null
+  /** `REG_SZ` data. Never includes notification text. */
+  readonly data: string
+}
+
+/** A process the backend may start, described as data rather than as a shell line. */
+export interface ProcessRequest {
+  readonly file: string
+  readonly args: readonly string[]
+  /** Written to stdin; `undefined` closes stdin immediately. */
+  readonly stdin?: string
+  readonly timeoutMs: number
+}
+
+/** Final state of one child process. */
+export type ProcessOutcomeKind = 'ok' | 'exit' | 'timeout' | 'cancelled' | 'error'
+
+/** Result of one child process, without stderr (it may quote user text). */
+export interface ProcessOutcome {
+  readonly kind: ProcessOutcomeKind
+  readonly code: number | null
+  /** Bounded stdout; registry read-back uses it. */
+  readonly stdout: string
+}
+
+/** The OS boundary, injectable so tests never start PowerShell or reg.exe. */
+export interface Win32ProcessRunner {
+  run(request: ProcessRequest, signal: AbortSignal): Promise<ProcessOutcome>
+}
+
+/** Construction seam; production passes neither field. */
+export interface Win32ToastOptions {
+  /** Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
+  /** Defaults to a `spawn`-based runner with a hard timeout. */
+  readonly processes?: Win32ProcessRunner
+}
+
+const FAILURE_TEXT_INVALID = { ok: false, reason: 'text-invalid' } as const
+const FAILURE_TEXT_EMPTY = { ok: false, reason: 'text-empty' } as const
+const FAILURE_ACTIVATION = { ok: false, reason: 'activation-url-invalid' } as const
+const FAILURE_REGISTRATION = { ok: false, reason: 'registration-failed' } as const
+const FAILURE_HELPER = { ok: false, reason: 'helper-unavailable' } as const
+const FAILURE_PLATFORM = { ok: false, reason: 'unsupported-platform' } as const
+const FAILURE_DISPOSED = { ok: false, reason: 'disposed' } as const
+
+/** Escape one XML text node or attribute value; order matters (`&` first). */
+export function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+/**
+ * True when the value cannot appear in XML 1.0 text.
+ *
+ * Tab, line feed and carriage return are legal XML and survive into a toast;
+ * the remaining C0/C1 controls, lone surrogates, and U+FFFE/U+FFFF are not.
+ * The domain layer already collapses user text to one line; this is the
+ * backend's own boundary, so a caller cannot hand WinRT a document that fails
+ * to parse (WinRT only reports an opaque HRESULT).
+ */
+export function hasInvalidXmlCharacter(value: string): boolean {
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d) continue
+    if (codePoint < 0x20) return true
+    if (codePoint >= 0x7f && codePoint <= 0x9f) return true
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) return true
+    if (codePoint === 0xfffe || codePoint === 0xffff) return true
+  }
+  return false
+}
+
+/** One toast's XML input; every field has already been validated. */
+export interface ToastXmlInput {
+  readonly title: string
+  readonly body: string
+  /** Protocol launch value; always present because a click must reach the host. */
+  readonly launch: string
+}
+
+/** Build a `ToastGeneric` document with protocol activation. */
+export function buildToastXml(input: ToastXmlInput): string {
+  return (
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    `<toast activationType="protocol" launch="${escapeXml(input.launch)}">` +
+    '<visual><binding template="ToastGeneric">' +
+    `<text>${escapeXml(input.title)}</text>` +
+    `<text>${escapeXml(input.body)}</text>` +
+    '</binding></visual></toast>'
+  )
+}
+
+/**
+ * Turn the host-issued activation URL into a toast launch value.
+ *
+ * The port is the platform seam: the host issues an ordinary loopback
+ * `POST /dnotify/activate` URL, and Windows wraps it in `dsh-notify:` so the
+ * click reaches the registered handler instead of a browser. An already
+ * wrapped URL is accepted for callers that build the Windows form themselves,
+ * but its inner URL is held to the same loopback rules.
+ */
+export function toastLaunch(activationUrl: string): string | null {
+  if (activationUrl.length === 0 || activationUrl.length > ACTIVATION_URL_MAX) return null
+  if (hasInvalidXmlCharacter(activationUrl)) return null
+  const prefix = `${CLICK_SCHEME}:`
+  if (activationUrl.toLowerCase().startsWith(prefix)) {
+    return isLoopbackActivationUrl(activationUrl.slice(prefix.length)) ? activationUrl : null
+  }
+  return isLoopbackActivationUrl(activationUrl) ? `${prefix}${activationUrl}` : null
+}
+
+function isLoopbackActivationUrl(raw: string): boolean {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:') return false
+  if (url.hostname !== '127.0.0.1') return false
+  if (url.port === '') return false
+  if (url.username !== '' || url.password !== '') return false
+  if (url.hash !== '') return false
+  if (url.pathname !== `${ROUTE_PREFIX}/activate`) return false
+  // The forwarder rejects anything outside this raw query shape, including
+  // percent-encoded tokens; validate the same bytes here so a toast is never
+  // shown with a click that the handler would refuse.
+  return /^\?t=[A-Za-z0-9._~-]{1,2048}$/.test(url.search)
+}
+
+/**
+ * Keep a usable tag for toast replacement.
+ *
+ * The tag is passed as a process argument, so it is restricted to the charset
+ * the delivery generator produces; a malformed tag falls back to the delivery
+ * id instead of putting arbitrary text on the command line.
+ */
+export function toastTag(rawTag: string, deliveryId: string): string {
+  if (TAG_PATTERN.test(rawTag)) return rawTag
+  const fallback = `ddn:${deliveryId.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 60)}`
+  return fallback === 'ddn:' ? '' : fallback
+}
+
+/**
+ * The protocol command value. The shape is fixed by the docs: a URI is only
+ * ever an argument to a script, never text spliced into a command.
+ */
+export function protocolCommand(scriptPath: string): string | null {
+  if (scriptPath.length === 0 || scriptPath.length > 1024) return null
+  if (hasUnsafeCommandPathCharacter(scriptPath)) return null
+  return `powershell -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" "%1"`
+}
+
+function hasUnsafeCommandPathCharacter(value: string): boolean {
+  // Quotes would end the argument; `%` would collide with the `%1` placeholder;
+  // any control character would break the one-line REG_SZ value.
+  if (value.includes('"') || value.includes('%')) return true
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint < 0x20) return true
+    if (codePoint >= 0x7f && codePoint <= 0x9f) return true
+  }
+  return false
+}
+
+/** Everything `probe()` must ensure before a toast can be shown and clicked. */
+export function registryWrites(scriptPath: string): readonly RegistryWrite[] | null {
+  const command = protocolCommand(scriptPath)
+  if (command === null) return null
+  const schemeKey = `HKCU\\Software\\Classes\\${CLICK_SCHEME}`
+  return [
+    {
+      key: `HKCU\\Software\\Classes\\AppUserModelId\\${APP_ID}`,
+      value: 'DisplayName',
+      data: APP_DISPLAY_NAME,
+    },
+    { key: schemeKey, value: null, data: `URL:${CLICK_SCHEME} Protocol` },
+    { key: schemeKey, value: 'URL Protocol', data: '' },
+    { key: `${schemeKey}\\shell\\open\\command`, value: null, data: command },
+  ]
+}
+
+/** Exact `reg.exe add` argv for one write; no shell quoting is involved. */
+export function regAddArgs(write: RegistryWrite): readonly string[] {
+  const valueArgs = write.value === null ? ['/ve'] : ['/v', write.value]
+  return ['add', write.key, ...valueArgs, '/t', 'REG_SZ', '/d', write.data, '/f']
+}
+
+/** Exact `reg.exe query` argv for one read-back. */
+export function regQueryArgs(key: string, value: string | null): readonly string[] {
+  return value === null ? ['query', key, '/ve'] : ['query', key, '/v', value]
+}
+
+/**
+ * Read one `reg.exe query` value.
+ *
+ * The table columns are four spaces wide. A `(Default)` label is localized by
+ * Windows, so the default value is identified by position (a `/ve` query
+ * prints exactly one row) rather than by its label; named values are matched
+ * exactly because `URL Protocol` shares the key with the default value.
+ */
+export function parseRegQueryValue(stdout: string, value: string | null): string | null {
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^ {4}(.*?) {4}REG_SZ {4}(.*)$/.exec(line)
+    if (match === null) continue
+    if (value === null) return match[2] ?? ''
+    if (match[1] === value) return match[2] ?? ''
+  }
+  return null
+}
+
+/** The production child-process runner; every call is killed on timeout or abort. */
+function createSpawnRunner(): Win32ProcessRunner {
+  return {
+    run(request, signal) {
+      return new Promise<ProcessOutcome>((resolveOutcome) => {
+        let settled = false
+        let timedOut = false
+        let stdout = ''
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let child: ReturnType<typeof spawn>
+        const finish = (kind: ProcessOutcomeKind, code: number | null): void => {
+          if (settled) return
+          settled = true
+          if (timer !== undefined) clearTimeout(timer)
+          signal.removeEventListener('abort', onAbort)
+          resolveOutcome({ kind, code, stdout })
+        }
+        const onAbort = (): void => {
+          child.kill('SIGKILL')
+        }
+        try {
+          child = spawn(request.file, [...request.args], {
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          })
+        } catch {
+          resolveOutcome({ kind: 'error', code: null, stdout: '' })
+          return
+        }
+        timer = setTimeout(() => {
+          timedOut = true
+          child.kill('SIGKILL')
+        }, request.timeoutMs)
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (stdout.length >= OUTPUT_CAP) return
+          stdout += chunk.toString('utf8').slice(0, OUTPUT_CAP - stdout.length)
+        })
+        // Drained so a noisy helper cannot block on a full pipe; never logged.
+        child.stderr?.on('data', () => undefined)
+        child.stdin?.on('error', () => undefined)
+        child.on('error', () => finish('error', null))
+        child.on('close', (code) => {
+          if (timedOut) finish('timeout', code)
+          else if (signal.aborted) finish('cancelled', code)
+          else if (code === 0) finish('ok', 0)
+          else if (code === null) finish('error', null)
+          else finish('exit', code)
+        })
+        if (request.stdin === undefined) child.stdin?.end()
+        else child.stdin?.end(request.stdin, 'utf8')
+      })
+    },
+  }
+}
+
+function resolveSystemExecutable(fallback: string, relativePath: string): string {
+  const systemRoot = process.env.SystemRoot ?? process.env.windir
+  return systemRoot === undefined ? fallback : join(systemRoot, relativePath)
+}
+
+class Win32ToastBackend implements NotificationBackend {
+  readonly kind = 'win32-toast' as const
+
+  private readonly platform: NodeJS.Platform
+  private readonly runner: Win32ProcessRunner
+  private readonly powershellPath = resolveSystemExecutable(
+    'powershell.exe',
+    'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  )
+  private readonly regPath = resolveSystemExecutable('reg.exe', 'System32\\reg.exe')
+
+  private registered = false
+  private registration: Promise<boolean> | undefined
+  private probeSucceeded = false
+  private helper: Promise<string> | undefined
+  private tempDirectory: string | undefined
+  private disposing: Promise<void> | undefined
+  private disposed = false
+
+  private readonly active = new Set<AbortController>()
+  private readonly pending = new Set<Promise<void>>()
+
+  constructor(options: Win32ToastOptions) {
+    this.platform = options.platform ?? process.platform
+    this.runner = options.processes ?? createSpawnRunner()
+  }
+
+  /**
+   * Register the AUMID and protocol handler (idempotent), then verify in a
+   * throwaway PowerShell process that WinRT can construct a notifier. A
+   * toast whose click cannot reach the host is worse than falling back to the
+   * browser line, so click readiness is part of the availability answer: the
+   * port exposes only one boolean.
+   */
+  async probe(): Promise<boolean> {
+    if (this.disposed || this.platform !== 'win32') return false
+    if (this.probeSucceeded) return true
+    try {
+      if (!(await this.ensureRegistration())) return false
+      if (this.disposed) return false
+      const helper = await this.prepareHelper()
+      if (helper === null) return false
+      const outcome = await this.runProcess({
+        file: this.powershellPath,
+        args: [...POWERSHELL_FLAGS, '-File', helper, '-Probe', '-Aumid', APP_ID],
+        timeoutMs: PROCESS_TIMEOUT_MS,
+      })
+      if (outcome.kind !== 'ok') return false
+      this.probeSucceeded = true
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async show(item: NotificationItem): Promise<BackendResult> {
+    if (this.disposed) return FAILURE_DISPOSED
+    if (this.platform !== 'win32') return FAILURE_PLATFORM
+    if (hasInvalidXmlCharacter(item.title) || hasInvalidXmlCharacter(item.body)) {
+      return FAILURE_TEXT_INVALID
+    }
+    if (item.title.trim() === '' && item.body.trim() === '') return FAILURE_TEXT_EMPTY
+    const launch = toastLaunch(item.activationUrl)
+    if (launch === null) return FAILURE_ACTIVATION
+    const xml = buildToastXml({ title: item.title, body: item.body, launch })
+    if (!(await this.ensureRegistration())) {
+      return this.disposed ? FAILURE_DISPOSED : FAILURE_REGISTRATION
+    }
+    if (this.disposed) return FAILURE_DISPOSED
+    const helper = await this.prepareHelper()
+    if (helper === null) return FAILURE_HELPER
+    if (this.disposed) return FAILURE_DISPOSED
+    const tag = toastTag(item.tag, item.deliveryId)
+    const args = [...POWERSHELL_FLAGS, '-File', helper, '-Aumid', APP_ID]
+    if (tag !== '') args.push('-Tag', tag)
+    const outcome = await this.runProcess({
+      file: this.powershellPath,
+      args,
+      stdin: xml,
+      timeoutMs: PROCESS_TIMEOUT_MS,
+    })
+    if (outcome.kind === 'ok') return { ok: true }
+    return { ok: false, reason: `toast-${outcome.kind}` }
+  }
+
+  dispose(): Promise<void> {
+    this.disposing ??= this.disposeOnce()
+    return this.disposing
+  }
+
+  private async disposeOnce(): Promise<void> {
+    this.disposed = true
+    for (const controller of this.active) controller.abort()
+    await Promise.all([...this.pending])
+    await this.removeHelper()
+  }
+
+  private async ensureRegistration(): Promise<boolean> {
+    if (this.registered) return true
+    this.registration ??= this.register().finally(() => {
+      this.registration = undefined
+    })
+    return this.registration
+  }
+
+  private async register(): Promise<boolean> {
+    try {
+      const scriptPath = fileURLToPath(CLICK_SCRIPT_URL)
+      // The script is the only executable part of the click path; a registration
+      // pointing at a missing file would turn every click into a no-op.
+      if (!existsSync(scriptPath)) return false
+      const writes = registryWrites(scriptPath)
+      if (writes === null) return false
+      for (const write of writes) {
+        const outcome = await this.runProcess({
+          file: this.regPath,
+          args: regAddArgs(write),
+          timeoutMs: REGISTRY_TIMEOUT_MS,
+        })
+        if (outcome.kind !== 'ok') return false
+      }
+      for (const write of writes) {
+        const outcome = await this.runProcess({
+          file: this.regPath,
+          args: regQueryArgs(write.key, write.value),
+          timeoutMs: REGISTRY_TIMEOUT_MS,
+        })
+        if (outcome.kind !== 'ok') return false
+        if (parseRegQueryValue(outcome.stdout, write.value) !== write.data) return false
+      }
+      this.registered = true
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async prepareHelper(): Promise<string | null> {
+    try {
+      return await this.helperScript()
+    } catch {
+      return null
+    }
+  }
+
+  private helperScript(): Promise<string> {
+    if (this.helper === undefined) {
+      const created = this.writeHelperScript()
+      this.helper = created.catch((error: unknown) => {
+        this.helper = undefined
+        throw error
+      })
+    }
+    return this.helper
+  }
+
+  private async writeHelperScript(): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), HELPER_DIRECTORY_PREFIX))
+    this.tempDirectory = directory
+    const file = join(directory, HELPER_FILE)
+    try {
+      await writeFile(file, TOAST_HELPER_SCRIPT, { encoding: 'utf8', mode: 0o600 })
+    } catch (error) {
+      this.tempDirectory = undefined
+      await this.removeTempDirectory(directory)
+      throw error
+    }
+    return file
+  }
+
+  private async removeHelper(): Promise<void> {
+    if (this.helper !== undefined) {
+      try {
+        await this.helper
+      } catch {
+        // Creation failed; the directory (if any) is removed below.
+      }
+    }
+    const directory = this.tempDirectory
+    if (directory === undefined) return
+    this.tempDirectory = undefined
+    await this.removeTempDirectory(directory)
+  }
+
+  private async removeTempDirectory(directory: string): Promise<void> {
+    // Only ever delete the directory mkdtemp created under the OS temp root;
+    // a path-computing mistake must not reach an unrelated directory.
+    if (!basename(directory).startsWith(HELPER_DIRECTORY_PREFIX)) return
+    if (resolve(dirname(directory)) !== resolve(tmpdir())) return
+    await unlink(join(directory, HELPER_FILE)).catch(() => undefined)
+    await rmdir(directory).catch(() => undefined)
+  }
+
+  private async runProcess(request: ProcessRequest): Promise<ProcessOutcome> {
+    if (this.disposed) return { kind: 'cancelled', code: null, stdout: '' }
+    const controller = new AbortController()
+    this.active.add(controller)
+    const tracked = this.runner
+      .run(request, controller.signal)
+      .catch((): ProcessOutcome => ({ kind: 'error', code: null, stdout: '' }))
+    const settled = tracked.then(() => undefined)
+    this.pending.add(settled)
+    try {
+      return await tracked
+    } finally {
+      this.active.delete(controller)
+      this.pending.delete(settled)
+    }
+  }
+}
+
+/** Create the Windows toast backend; the composition root calls this only on win32. */
+export function createWin32ToastBackend(options: Win32ToastOptions = {}): NotificationBackend {
+  return new Win32ToastBackend(options)
+}

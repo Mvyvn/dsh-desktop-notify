@@ -15,8 +15,7 @@
  */
 
 import type { ServerResponse } from 'node:http'
-import { type Delivery, LIMITS } from '../shared/contract.ts'
-import type { PageId } from '../shared/ids.ts'
+import { type Delivery, LIMITS, type NavigateCommand } from '../shared/contract.ts'
 
 /** Frame ceiling for one SSE event, from the protocol. */
 const MAX_FRAME_BYTES = 8 * 1024
@@ -43,7 +42,7 @@ function frame(event: string, data: unknown): string {
 
 /** The per-page stream registry. */
 export class SseHub {
-  private readonly connections = new Map<PageId, Connection>()
+  private readonly connections = new Map<string, Connection>()
   private readonly now: () => number
   private readonly pingMs: number
   private readonly queueDepth: number
@@ -57,7 +56,7 @@ export class SseHub {
   }
 
   /** Open (or replace) the stream for one page. */
-  open(pageId: PageId, res: ServerResponse, onClose?: () => void): void {
+  open(pageId: string, res: ServerResponse, onClose?: () => void): void {
     const existing = this.connections.get(pageId)
     if (existing !== undefined) this.close(pageId, 'replaced')
 
@@ -100,17 +99,31 @@ export class SseHub {
   }
 
   /** Send one delivery; false means the page has no stream or the frame was dropped. */
-  send(pageId: PageId, delivery: Delivery): boolean {
+  send(pageId: string, delivery: Delivery): boolean {
+    return this.sendFrame(pageId, 'deliver', delivery, true)
+  }
+
+  /** Ask an open page to select a target without showing a notification. */
+  sendNavigate(pageId: string, command: NavigateCommand): boolean {
+    return this.sendFrame(pageId, 'navigate', command, false)
+  }
+
+  private sendFrame(
+    pageId: string,
+    event: string,
+    data: unknown,
+    countsAsDelivery: boolean,
+  ): boolean {
     const connection = this.connections.get(pageId)
     if (connection === undefined || connection.closed) return false
-    const body = frame('deliver', delivery)
+    const body = frame(event, data)
     if (Buffer.byteLength(body, 'utf8') > MAX_FRAME_BYTES) return false
-    this.deliveryCounter += 1
+    if (countsAsDelivery) this.deliveryCounter += 1
     return this.write(connection, body)
   }
 
   /** End one stream with a reason. */
-  close(pageId: PageId, reason: 'replaced' | 'shutdown'): void {
+  close(pageId: string, reason: 'replaced' | 'shutdown'): void {
     const connection = this.connections.get(pageId)
     if (connection === undefined) return
     this.connections.delete(pageId)
@@ -188,7 +201,7 @@ export class SseHub {
   }
 
   /** The socket closed under us; forget the stream without writing. */
-  private drop(pageId: PageId, connection: Connection): void {
+  private drop(pageId: string, connection: Connection): void {
     if (this.connections.get(pageId) === connection) this.connections.delete(pageId)
     this.finish(connection)
   }

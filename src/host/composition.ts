@@ -12,22 +12,32 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { StatusSnapshot } from '../shared/contract.ts'
+import type { Runtime, StatusSnapshot } from '../shared/contract.ts'
 import type { ClickTarget } from '../shared/target.ts'
 import { PLUGIN_VERSION } from '../shared/version.ts'
+import { type Activator, createActivator } from './activator.ts'
 import type { PluginConfig } from './config.ts'
+import { currentRuntime } from './desktop.ts'
 import type { HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
+import { createLauncher } from './launcher.ts'
 import { Metrics } from './metrics.ts'
+import type { NotificationBackend } from './native/backend.ts'
+import { selectBackend } from './native/select.ts'
+import { createNativeActivation } from './native-activation.ts'
+import { createNotifier, type Notifier } from './notifier.ts'
 import { PageRegistry } from './page-registry.ts'
 import { packageRootFrom, serviceWorkerPath } from './paths.ts'
 import { createRateLimiter } from './rate-limit.ts'
 import { createAckHandler } from './routes/ack.ts'
+import { createActivateHandler } from './routes/activate.ts'
+import { createClickHandler } from './routes/click.ts'
 import { createEventsHandler } from './routes/events.ts'
 import { type RouteHandlers, registerRoutes } from './routes/index.ts'
 import { createPageReportHandler } from './routes/pages.ts'
 import { createStatusHandler } from './routes/status.ts'
 import { createSwHandler } from './routes/sw.ts'
+import { startSessions } from './sessions.ts'
 import { SseHub } from './sse-channel.ts'
 import { createSwAssetLoader } from './sw-asset.ts'
 import { createTokenService, loadOrCreateSecret, type TokenService, tokenKeyPath } from './token.ts'
@@ -40,6 +50,8 @@ export interface Composition {
   readonly hub: SseHub
   readonly metrics: Metrics
   readonly entry: EntryUrlCapture
+  readonly activator: Activator
+  readonly notifier: Notifier
   dispose(): Promise<void>
 }
 
@@ -101,6 +113,68 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   const hub = new SseHub({ now })
   const metrics = new Metrics()
   const entry = new EntryUrlCapture(() => ctx.webServer.getOrigin())
+  const runtime = (): Runtime => currentRuntime(registry)
+  const launcher = createLauncher()
+  const activator = createActivator({ registry, hub, entry, launcher, now, log: logger, runtime })
+
+  const nativeActivation = createNativeActivation({ token, activator, log: logger })
+  const backend: NotificationBackend | null = config.native
+    ? selectBackend({
+        onActivate: (url) => {
+          void nativeActivation(url)
+        },
+        onError: (reason) => {
+          logger.warn({ reason }, 'native.error')
+        },
+      })
+    : null
+  let nativeAvailable = false
+  let nativeProbe: Promise<boolean> | undefined
+  let nativeProbeFailedAt = 0
+  const ensureNative = (): Promise<boolean> => {
+    if (backend === null) return Promise.resolve(false)
+    if (nativeAvailable) return Promise.resolve(true)
+    if (backend.kind === 'win32-toast') {
+      // Windows registers and shows in one helper invocation; a separate probe
+      // would add a second ~600ms PowerShell start to the first notification.
+      nativeAvailable = true
+      return Promise.resolve(true)
+    }
+    if (nativeProbe !== undefined) return nativeProbe
+    // A failed probe is retried only after a minute, on demand: a broken
+    // backend must not spawn a helper per notification, and no timer polls it.
+    if (nativeProbeFailedAt !== 0 && now() - nativeProbeFailedAt < 60_000) {
+      return Promise.resolve(false)
+    }
+    nativeProbe = backend
+      .probe()
+      .then((available) => {
+        nativeAvailable = available
+        if (!available) nativeProbeFailedAt = now()
+        return available
+      })
+      .catch(() => {
+        nativeProbeFailedAt = now()
+        return false
+      })
+      .finally(() => {
+        nativeProbe = undefined
+      })
+    return nativeProbe
+  }
+  const notifier = createNotifier({
+    registry,
+    hub,
+    token,
+    entry,
+    metrics,
+    native: { backend, ensureAvailable: ensureNative },
+    config,
+    now,
+    log: logger,
+    runtime,
+    origin: () => ctx.webServer.getOrigin(),
+  })
 
   ctx.effect(
     () =>
@@ -112,17 +186,15 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
 
   const reportLimiter = createRateLimiter({ windowMs: 60_000, limit: 120 })
   const ackLimiter = createRateLimiter({ windowMs: 60_000, limit: 120 })
+  const clickLimiter = createRateLimiter({ windowMs: 60_000, limit: 30 })
+  const activateLimiter = createRateLimiter({ windowMs: 60_000, limit: 30 })
 
   const snapshot = (): StatusSnapshot => {
     const pages = registry.snapshot()
-    let latest = pages[0]
-    for (const page of pages) {
-      if (latest === undefined || page.lastSeenMs > latest.lastSeenMs) latest = page
-    }
     return {
       version: PLUGIN_VERSION,
       dsh: resolveDshVersion(ctx),
-      runtime: latest?.runtime ?? 'web',
+      runtime: runtime(),
       startedAtMs,
       pages: pages.map((page) => ({
         pageId: page.pageId,
@@ -132,7 +204,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         seq: page.seq,
         lastSeenAgeMs: Math.max(0, now() - page.lastSeenMs),
       })),
-      native: { backend: 'none', available: false },
+      native: { backend: backend?.kind ?? 'none', available: nativeAvailable },
       counters: metrics.snapshot(),
       selfCheck: {
         ok: !secretResult.degraded,
@@ -154,6 +226,22 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     sw: createSwHandler(createSwAssetLoader(serviceWorkerPath(root)), logger),
     events: createEventsHandler(registry, hub),
     'pages-report': createPageReportHandler({ registry, limiter: reportLimiter, now, logger }),
+    click: createClickHandler({
+      token,
+      registry,
+      hub,
+      entry,
+      limiter: clickLimiter,
+      runtime,
+      now,
+    }),
+    activate: createActivateHandler({
+      token,
+      activator,
+      limiter: activateLimiter,
+      runtime,
+      now,
+    }),
     ack: createAckHandler({
       limiter: ackLimiter,
       now,
@@ -164,6 +252,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     }),
   }
   registerRoutes(ctx, { handlers, logger })
+  startSessions(ctx, notifier, logger)
 
   ctx.effect(
     () => () => {
@@ -180,9 +269,12 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     hub,
     metrics,
     entry,
+    activator,
+    notifier,
     dispose: async () => {
       hub.closeAll('shutdown')
       entry.reset()
+      await backend?.dispose()
     },
   }
 }

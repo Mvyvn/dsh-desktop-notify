@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import type { NotificationItem } from '../../src/host/native/backend.ts'
+import {
+  buildToastXml,
+  createWin32ToastBackend,
+  escapeXml,
+  hasInvalidXmlCharacter,
+  type ProcessOutcome,
+  type ProcessRequest,
+  parseRegQueryValue,
+  protocolCommand,
+  regAddArgs,
+  registryWrites,
+  regQueryArgs,
+  toastLaunch,
+  toastTag,
+  type Win32ProcessRunner,
+} from '../../src/host/native/win32-toast.ts'
+
+const NOW = 1_767_225_600_000
+const AUMID_KEY = 'HKCU\\Software\\Classes\\AppUserModelId\\DSH'
+const SCHEME_KEY = 'HKCU\\Software\\Classes\\dsh-notify'
+const COMMAND_KEY = `${SCHEME_KEY}\\shell\\open\\command`
+const FAILED: ProcessOutcome = { kind: 'exit', code: 1, stdout: '' }
+
+function item(overrides: Partial<NotificationItem> = {}): NotificationItem {
+  return {
+    deliveryId: 'd_0123456789abcdef',
+    title: '回复已完成',
+    body: '会话 A 的本轮回复已完成。',
+    tag: 'ddn:d_0123456789abcdef',
+    activationUrl: 'http://127.0.0.1:3080/dnotify/activate?t=ddn1.payload.signature',
+    targetKind: 'session',
+    createdAtMs: NOW,
+    ...overrides,
+  }
+}
+
+function readRegAdd(args: readonly string[]): { key: string; name: string; data: string } | null {
+  const key = args[1]
+  if (key === undefined) return null
+  let name = '(Default)'
+  let data = ''
+  for (let index = 2; index < args.length; index += 1) {
+    const token = args[index]
+    if (token === '/v') {
+      name = args[index + 1] ?? ''
+      index += 1
+    } else if (token === '/d') {
+      data = args[index + 1] ?? ''
+      index += 1
+    }
+  }
+  return { key, name, data }
+}
+
+function readRegQuery(args: readonly string[]): { key: string; name: string } | null {
+  const key = args[1]
+  if (key === undefined) return null
+  const slashValue = args.indexOf('/v')
+  const name = args.includes('/ve') ? '(Default)' : (args[slashValue + 1] ?? '(Default)')
+  return { key, name }
+}
+
+interface FakeOs {
+  readonly runner: Win32ProcessRunner
+  readonly requests: ProcessRequest[]
+  readonly values: Map<string, Map<string, string>>
+}
+
+interface FakeOsOptions {
+  readonly toast?: ProcessOutcome
+  readonly failAdds?: boolean
+}
+
+/**
+ * A faked OS boundary: registry writes land in a Map and queries render the
+ * same four-space table `reg.exe` prints. Toast calls return the configured
+ * outcome, so no real toast is ever shown.
+ */
+function createFakeOs(options: FakeOsOptions = {}): FakeOs {
+  const values = new Map<string, Map<string, string>>()
+  const requests: ProcessRequest[] = []
+  const runner: Win32ProcessRunner = {
+    async run(request) {
+      requests.push(request)
+      if (request.args[0] === 'add') {
+        if (options.failAdds === true) return FAILED
+        const write = readRegAdd(request.args)
+        if (write === null) return FAILED
+        const bucket = values.get(write.key) ?? new Map<string, string>()
+        bucket.set(write.name, write.data)
+        values.set(write.key, bucket)
+        return { kind: 'ok', code: 0, stdout: '' }
+      }
+      if (request.args[0] === 'query') {
+        const query = readRegQuery(request.args)
+        const data = query === null ? undefined : values.get(query.key)?.get(query.name)
+        if (query === null || data === undefined) return FAILED
+        return {
+          kind: 'ok',
+          code: 0,
+          stdout: `\r\n${query.key}\r\n    ${query.name}    REG_SZ    ${data}\r\n\r\n`,
+        }
+      }
+      return options.toast ?? { kind: 'ok', code: 0, stdout: 'shown' }
+    },
+  }
+  return { runner, requests, values }
+}
+
+function toastRequests(requests: readonly ProcessRequest[]): ProcessRequest[] {
+  return requests.filter((request) => request.args[0] !== 'add' && request.args[0] !== 'query')
+}
+
+function argumentAfter(request: ProcessRequest, flag: string): string | undefined {
+  const index = request.args.indexOf(flag)
+  return index === -1 ? undefined : request.args[index + 1]
+}
+
+describe('toast XML', () => {
+  it('escapes the five XML metacharacters', () => {
+    expect(escapeXml('<>&"\'')).toBe('&lt;&gt;&amp;&quot;&apos;')
+  })
+
+  it('builds a ToastGeneric document with protocol activation and escaped text', () => {
+    const xml = buildToastXml({
+      title: 'a & b <c> "d" \'e\'',
+      body: '<script>alert(1)</script>',
+      launch: 'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=x&y=1',
+    })
+    expect(xml.startsWith('<?xml version="1.0" encoding="utf-8"?><toast')).toBe(true)
+    expect(xml).toContain('activationType="protocol"')
+    expect(xml).toContain('a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;')
+    expect(xml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(xml).toContain('launch="dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=x&amp;y=1"')
+    expect(xml).not.toContain('<script>')
+  })
+
+  it('accepts XML whitespace and rejects other controls and lone surrogates', () => {
+    expect(hasInvalidXmlCharacter('中文 😀\n\t')).toBe(false)
+    expect(hasInvalidXmlCharacter('\u0000')).toBe(true)
+    expect(hasInvalidXmlCharacter('\u001b')).toBe(true)
+    expect(hasInvalidXmlCharacter('\u007f')).toBe(true)
+    expect(hasInvalidXmlCharacter('\u009f')).toBe(true)
+    expect(hasInvalidXmlCharacter('\ud800')).toBe(true)
+    expect(hasInvalidXmlCharacter('\ufffe')).toBe(true)
+  })
+})
+
+describe('toast launch', () => {
+  it('wraps a loopback activation URL in the click protocol', () => {
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBe(
+      'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b',
+    )
+  })
+
+  it('keeps an already wrapped URL when its inner target is loopback', () => {
+    const wrapped = 'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b'
+    expect(toastLaunch(wrapped)).toBe(wrapped)
+  })
+
+  it('refuses anything that is not a loopback POST activation URL', () => {
+    expect(toastLaunch('')).toBeNull()
+    expect(toastLaunch('https://127.0.0.1:3080/dnotify/activate?t=x')).toBeNull()
+    expect(toastLaunch('http://localhost:3080/dnotify/activate?t=x')).toBeNull()
+    expect(toastLaunch('http://192.0.2.1:3080/dnotify/activate?t=x')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1/dnotify/activate?t=x')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/click?t=x')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=x&y=1')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=ddn1%2Ea')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=ddn1.a b')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=x#frag')).toBeNull()
+    expect(toastLaunch('http://user:pw@127.0.0.1:3080/dnotify/activate?t=x')).toBeNull()
+    expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=bad\u0000token')).toBeNull()
+    expect(toastLaunch('dsh-notify:http://192.0.2.1:3080/dnotify/activate?t=x')).toBeNull()
+  })
+
+  it('refuses an oversized activation URL', () => {
+    expect(toastLaunch(`http://127.0.0.1:3080/dnotify/activate?t=${'a'.repeat(2_100)}`)).toBeNull()
+  })
+})
+
+describe('toast tag', () => {
+  it('keeps a delivery-format tag', () => {
+    expect(toastTag('ddn:d_0123456789abcdef', 'd_0123456789abcdef')).toBe('ddn:d_0123456789abcdef')
+  })
+
+  it('falls back to the sanitized delivery id instead of arbitrary text', () => {
+    expect(toastTag('bad tag', 'd_0123456789abcdef')).toBe('ddn:d_0123456789abcdef')
+    expect(toastTag('', 'd_0123456789abcdef')).toBe('ddn:d_0123456789abcdef')
+    expect(toastTag('bad tag', '')).toBe('')
+  })
+})
+
+describe('registry plan', () => {
+  const scriptPath = 'C:\\Program Files\\dsh\\assets\\notify-click.ps1'
+
+  it('builds the fixed protocol command', () => {
+    expect(protocolCommand(scriptPath)).toBe(
+      'powershell -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass ' +
+        `-File "${scriptPath}" "%1"`,
+    )
+  })
+
+  it('refuses a script path that could break the fixed command shape', () => {
+    expect(protocolCommand('')).toBeNull()
+    expect(protocolCommand('C:\\bad"path\\notify-click.ps1')).toBeNull()
+    expect(protocolCommand('C:\\bad%path\\notify-click.ps1')).toBeNull()
+  })
+
+  it('writes the AUMID and protocol handler with fixed data', () => {
+    const writes = registryWrites(scriptPath)
+    expect(writes).not.toBeNull()
+    const plan = writes ?? []
+    expect(plan.map((write) => write.key)).toEqual([AUMID_KEY, SCHEME_KEY, SCHEME_KEY, COMMAND_KEY])
+    expect(plan[0]).toEqual({
+      key: AUMID_KEY,
+      value: 'DisplayName',
+      data: 'DeepSeek Harness',
+    })
+    expect(plan[1]).toEqual({ key: SCHEME_KEY, value: null, data: 'URL:dsh-notify Protocol' })
+    expect(plan[2]).toEqual({ key: SCHEME_KEY, value: 'URL Protocol', data: '' })
+    expect(plan[3]?.data).toContain(`-File "${scriptPath}" "%1"`)
+  })
+
+  it('renders reg.exe arguments as an argument array, not a shell line', () => {
+    expect(regAddArgs({ key: 'HKCU\\X', value: null, data: 'URL:dsh-notify Protocol' })).toEqual([
+      'add',
+      'HKCU\\X',
+      '/ve',
+      '/t',
+      'REG_SZ',
+      '/d',
+      'URL:dsh-notify Protocol',
+      '/f',
+    ])
+    expect(regAddArgs({ key: 'HKCU\\X', value: 'DisplayName', data: 'DeepSeek Harness' })).toEqual([
+      'add',
+      'HKCU\\X',
+      '/v',
+      'DisplayName',
+      '/t',
+      'REG_SZ',
+      '/d',
+      'DeepSeek Harness',
+      '/f',
+    ])
+    expect(regQueryArgs('HKCU\\X', null)).toEqual(['query', 'HKCU\\X', '/ve'])
+    expect(regQueryArgs('HKCU\\X', 'DisplayName')).toEqual([
+      'query',
+      'HKCU\\X',
+      '/v',
+      'DisplayName',
+    ])
+  })
+
+  it('reads the value column from a real reg.exe table, including an empty value', () => {
+    const stdout = ['', AUMID_KEY, '    DisplayName    REG_SZ    DeepSeek Harness', '', ''].join(
+      '\r\n',
+    )
+    expect(parseRegQueryValue(stdout, 'DisplayName')).toBe('DeepSeek Harness')
+    const empty = `\r\n${SCHEME_KEY}\r\n    URL Protocol    REG_SZ    \r\n\r\n`
+    expect(parseRegQueryValue(empty, 'URL Protocol')).toBe('')
+  })
+
+  it('reads the default value without depending on the localized label', () => {
+    const english = `\r\n${SCHEME_KEY}\r\n    (Default)    REG_SZ    URL:dsh-notify Protocol\r\n\r\n`
+    const localized = `\r\n${SCHEME_KEY}\r\n    (默认)    REG_SZ    URL:dsh-notify Protocol\r\n\r\n`
+    expect(parseRegQueryValue(english, null)).toBe('URL:dsh-notify Protocol')
+    expect(parseRegQueryValue(localized, null)).toBe('URL:dsh-notify Protocol')
+  })
+})
+
+describe('win32 toast backend', () => {
+  it('reports unsupported on a non-Windows platform without starting a process', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'linux', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    await expect(backend.show(item())).resolves.toEqual({
+      ok: false,
+      reason: 'unsupported-platform',
+    })
+    expect(os.requests).toHaveLength(0)
+    await backend.dispose()
+  })
+
+  it('registers AUMID and protocol once and answers a repeat probe without a process', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(true)
+    const afterFirstProbe = os.requests.length
+    expect(os.values.get(AUMID_KEY)?.get('DisplayName')).toBe('DeepSeek Harness')
+    expect(os.values.get(SCHEME_KEY)?.get('(Default)')).toBe('URL:dsh-notify Protocol')
+    expect(os.values.get(SCHEME_KEY)?.get('URL Protocol')).toBe('')
+    expect(os.values.get(COMMAND_KEY)?.get('(Default)')).toContain('notify-click.ps1')
+    expect(os.values.get(COMMAND_KEY)?.get('(Default)')).toContain('-ExecutionPolicy Bypass')
+    await expect(backend.probe()).resolves.toBe(true)
+    expect(os.requests).toHaveLength(afterFirstProbe)
+    await backend.dispose()
+  })
+
+  it('runs the probe helper without sending toast XML', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(true)
+    const probe = toastRequests(os.requests)[0]
+    expect(probe?.args).toContain('-Probe')
+    expect(probe?.stdin).toBeUndefined()
+    await backend.dispose()
+  })
+
+  it('refuses a notification with no text at all', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.show(item({ title: '', body: '  ' }))).resolves.toEqual({
+      ok: false,
+      reason: 'text-empty',
+    })
+    expect(os.requests).toHaveLength(0)
+    await backend.dispose()
+  })
+
+  it('returns false instead of throwing when a registry write fails', async () => {
+    const os = createFakeOs({ failAdds: true })
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    await backend.dispose()
+  })
+
+  it('returns false instead of throwing when the process boundary rejects', async () => {
+    const runner: Win32ProcessRunner = {
+      async run() {
+        throw new Error('process boundary failed')
+      },
+    }
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    await backend.dispose()
+  })
+
+  it('returns false instead of throwing when the toast probe exits non-zero', async () => {
+    const os = createFakeOs({ toast: FAILED })
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    await backend.dispose()
+  })
+
+  it('shows escaped text through stdin and uses the fixed PowerShell argument shape', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    const result = await backend.show(
+      item({ title: 'a & b <c> "d" \'e\'', body: '<script>alert(1)</script>' }),
+    )
+    expect(result).toEqual({ ok: true })
+    const show = toastRequests(os.requests)[0]
+    expect(show).toBeDefined()
+    const args = show?.args ?? []
+    expect(args.slice(0, 7)).toEqual([
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+    ])
+    expect(show?.stdin).toContain('a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;')
+    expect(show?.stdin).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(show?.stdin).toContain(
+      'launch="dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.payload.signature"',
+    )
+    expect(argumentAfter(show as ProcessRequest, '-Tag')).toBe('ddn:d_0123456789abcdef')
+    await backend.dispose()
+  })
+
+  it('passes the same tag twice so the platform can replace one toast', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    await expect(backend.show(item({ body: '第二条正文' }))).resolves.toEqual({ ok: true })
+    const tags = toastRequests(os.requests).map((request) => argumentAfter(request, '-Tag'))
+    expect(tags).toEqual(['ddn:d_0123456789abcdef', 'ddn:d_0123456789abcdef'])
+    await backend.dispose()
+  })
+
+  it('refuses a control character before any process starts', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.show(item({ title: 'bad\u0000title' }))).resolves.toEqual({
+      ok: false,
+      reason: 'text-invalid',
+    })
+    expect(os.requests).toHaveLength(0)
+    await backend.dispose()
+  })
+
+  it('refuses a non-loopback activation URL before any process starts', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(
+      backend.show(item({ activationUrl: 'http://192.0.2.1:3080/dnotify/activate?t=x' })),
+    ).resolves.toEqual({ ok: false, reason: 'activation-url-invalid' })
+    expect(os.requests).toHaveLength(0)
+    await backend.dispose()
+  })
+
+  it('maps a timed-out helper to a safe failure reason', async () => {
+    const os = createFakeOs({ toast: { kind: 'timeout', code: null, stdout: '' } })
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.show(item())).resolves.toEqual({ ok: false, reason: 'toast-timeout' })
+    await backend.dispose()
+  })
+
+  it('removes its helper script on dispose and refuses later shows', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    const show = toastRequests(os.requests)[0]
+    const scriptPath = show === undefined ? undefined : argumentAfter(show, '-File')
+    expect(scriptPath).toBeDefined()
+    expect(existsSync(scriptPath ?? '')).toBe(true)
+    await backend.dispose()
+    await backend.dispose()
+    expect(existsSync(scriptPath ?? '')).toBe(false)
+    await expect(backend.show(item())).resolves.toEqual({ ok: false, reason: 'disposed' })
+  })
+})
+
+const POWERSHELL =
+  process.env.SystemRoot === undefined
+    ? 'powershell.exe'
+    : join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
+const FORWARDER_SCRIPT = fileURLToPath(new URL('../../assets/notify-click.ps1', import.meta.url))
+
+interface StubRequest {
+  readonly method: string
+  readonly url: string
+  readonly body: string
+}
+
+interface StubServer {
+  readonly server: Server
+  readonly port: number
+  readonly requests: StubRequest[]
+}
+
+async function startStub(status = 200): Promise<StubServer> {
+  const requests: StubRequest[] = []
+  const server = createServer((request, response) => {
+    let body = ''
+    request.on('data', (chunk: Buffer) => {
+      body += chunk.toString('utf8')
+    })
+    request.on('end', () => {
+      requests.push({ method: request.method ?? '', url: request.url ?? '', body })
+      response.writeHead(status, { 'content-type': 'application/json' })
+      response.end(status === 200 ? '{"plan":"delivered"}' : '{"type":"internal"}')
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('no stub port')
+  return { server, port: (address as AddressInfo).port, requests }
+}
+
+async function closeStub(stub: StubServer): Promise<void> {
+  await new Promise<void>((resolveClose) => {
+    stub.server.close(() => resolveClose())
+    stub.server.closeAllConnections()
+  })
+}
+
+interface ForwarderResult {
+  readonly code: number | null
+  readonly stdout: string
+  readonly stderr: string
+}
+
+function runForwarder(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+): Promise<ForwarderResult> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(
+      POWERSHELL,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        FORWARDER_SCRIPT,
+        ...args,
+      ],
+      { windowsHide: true, env: { ...process.env, DSH_DDN_ACTIVATE_BASE: '', ...env } },
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', rejectRun)
+    child.on('close', (code) => resolveRun({ code, stdout, stderr }))
+  })
+}
+
+describe.skipIf(process.platform !== 'win32')('notify-click.ps1', () => {
+  it('forwards a dsh-notify URI as one loopback POST without printing the token', async () => {
+    const stub = await startStub()
+    try {
+      const token = 'ddn1.payload.signature'
+      const uri = `dsh-notify:http://127.0.0.1:${stub.port}/dnotify/activate?t=${token}`
+      const result = await runForwarder([uri])
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toBe('')
+      expect(stub.requests).toHaveLength(1)
+      expect(stub.requests[0]).toMatchObject({
+        method: 'POST',
+        url: `/dnotify/activate?t=${token}`,
+      })
+      expect(result.stderr).not.toContain(token)
+    } finally {
+      await closeStub(stub)
+    }
+  }, 15_000)
+
+  it('reports a failed POST without printing the token', async () => {
+    const stub = await startStub(500)
+    try {
+      const token = 'ddn1.payload.signature'
+      const uri = `dsh-notify:http://127.0.0.1:${stub.port}/dnotify/activate?t=${token}`
+      const result = await runForwarder([uri])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('request-failed')
+      expect(result.stderr).not.toContain(token)
+      expect(stub.requests).toHaveLength(1)
+    } finally {
+      await closeStub(stub)
+    }
+  }, 15_000)
+
+  it('rejects a non-dsh-notify scheme and a non-loopback host', async () => {
+    const schemeResult = await runForwarder(['http://127.0.0.1:3999/dnotify/activate?t=x'])
+    expect(schemeResult.code).toBe(1)
+    expect(schemeResult.stderr).toContain('scheme')
+    expect(schemeResult.stderr).not.toContain('t=x')
+    const hostResult = await runForwarder(['dsh-notify:http://192.0.2.1:3999/dnotify/activate?t=x'])
+    expect(hostResult.code).toBe(1)
+    expect(hostResult.stderr).toContain('target-host')
+  }, 15_000)
+
+  it('rejects a token outside the allowed charset without making a request', async () => {
+    const result = await runForwarder([
+      'dsh-notify:http://127.0.0.1:3999/dnotify/activate?t=ddn1!.signature',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('target-token')
+    expect(result.stderr).not.toContain('ddn1!')
+  }, 15_000)
+
+  it('posts to the environment-provided loopback origin when set', async () => {
+    const origin = await startStub()
+    const override = await startStub()
+    try {
+      const uri = `dsh-notify:http://127.0.0.1:${origin.port}/dnotify/activate?t=ddn1.a.b`
+      const result = await runForwarder([uri], {
+        DSH_DDN_ACTIVATE_BASE: `http://127.0.0.1:${override.port}`,
+      })
+      expect(result.code).toBe(0)
+      expect(origin.requests).toHaveLength(0)
+      expect(override.requests).toHaveLength(1)
+      expect(override.requests[0]?.url).toBe('/dnotify/activate?t=ddn1.a.b')
+    } finally {
+      await closeStub(origin)
+      await closeStub(override)
+    }
+  }, 15_000)
+})

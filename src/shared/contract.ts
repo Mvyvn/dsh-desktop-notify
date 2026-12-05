@@ -125,7 +125,7 @@ export const ROUTES = [
 ] as const satisfies readonly RouteSpec[]
 
 /** SSE event names the host may send. */
-export const SSE_EVENTS = ['hello', 'deliver', 'bye'] as const
+export const SSE_EVENTS = ['hello', 'deliver', 'navigate', 'bye'] as const
 
 /** One SSE event name. */
 export type SseEventName = (typeof SSE_EVENTS)[number]
@@ -198,6 +198,17 @@ export interface AckReport {
   readonly entry: ClickEntry
   readonly result: AckResult
   readonly detail?: string
+}
+
+/**
+ * A click whose only job is to select the target in an open page: no second
+ * notification is shown for it.
+ */
+export interface NavigateCommand {
+  readonly clickId: string
+  readonly target: ClickTarget
+  readonly deepLink: string
+  readonly atMs: number
 }
 
 /** One page's runtime facts in `/status`. */
