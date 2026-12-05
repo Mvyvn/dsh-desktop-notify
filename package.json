@@ -16,8 +16,8 @@
     "COPYRIGHT"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.host.json",
-    "check": "biome check . && tsc -p tsconfig.host.json --noEmit",
+    "build": "tsc -p tsconfig.host.json && node scripts/build-client.mjs",
+    "check": "biome check . && tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.client.json",
     "check:arch": "node scripts/check-layers.mjs src",
     "test": "vitest run",
     "verify": "npm run check && npm run check:arch && npm test && npm run build",

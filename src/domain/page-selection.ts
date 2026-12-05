@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * Page snapshot facts and the one rule for choosing a delivery page.
+ *
+ * A page receives a delivery only while it holds an SSE stream and has
+ * reported within the idle window. Focus wins over recency; the page id
+ * breaks ties so the choice is deterministic for a given snapshot.
+ */
+
+import { LIMITS } from '../shared/contract.ts'
+
+/** The page facts delivery and silence decisions need. */
+export interface DeliveryPage {
+  readonly pageId: string
+  readonly focused: boolean
+  readonly sessionId: string | null
+  readonly lastSeenMs: number
+  readonly streams: number
+}
+
+/** Elapsed time clamped at zero, so a clock jump cannot look like the future. */
+export function ageMs(lastSeenMs: number, now: number): number {
+  return Math.max(0, now - lastSeenMs)
+}
+
+/** Whether a page is attached and has reported inside the idle window. */
+export function isDeliverable(page: DeliveryPage, now: number): boolean {
+  return page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageIdleMs
+}
+
+/** Whether a page is fresh enough to make a silence decision. */
+export function isFresh(page: DeliveryPage, now: number): boolean {
+  return page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageFreshMs
+}
+
+function isBetter(candidate: DeliveryPage, current: DeliveryPage): boolean {
+  if (candidate.focused !== current.focused) return candidate.focused
+  if (candidate.lastSeenMs !== current.lastSeenMs) return candidate.lastSeenMs > current.lastSeenMs
+  return candidate.pageId < current.pageId
+}
+
+/**
+ * The page a delivery goes to, or `undefined` when none is attached.
+ *
+ * Focused pages beat unfocused ones even when an unfocused page reported
+ * more recently: the user is looking at the focused one.
+ */
+export function pickDeliveryPage(
+  pages: readonly DeliveryPage[],
+  now: number,
+): DeliveryPage | undefined {
+  let best: DeliveryPage | undefined
+  for (const page of pages) {
+    if (!isDeliverable(page, now)) continue
+    if (best === undefined || isBetter(page, best)) best = page
+  }
+  return best
+}

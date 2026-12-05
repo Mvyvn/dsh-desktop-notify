@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * Silence policy: do not notify about what the user is already looking at.
+ *
+ * Three modes are supported. `session` silences only the session on screen,
+ * `tab` silences every message while any DSH page is focused, `never` never
+ * silences. A page without a session id cannot silence `session` mode: there
+ * is no evidence the user is reading that conversation.
+ */
+
+import { type DeliveryPage, isFresh } from './page-selection.ts'
+
+/** Configured silence mode. */
+export type SilenceMode = 'session' | 'tab' | 'never'
+
+/** Why a notification was withheld. */
+export type SilenceReason = 'watching-session' | 'watching-tab'
+
+/** Inputs of one silence decision. */
+export interface SilenceInput {
+  readonly mode: SilenceMode
+  /** Session the notification belongs to; `null` when it has none. */
+  readonly sessionId: string | null
+  readonly pages: readonly DeliveryPage[]
+  readonly now: number
+}
+
+/** Fresh, focused pages only: a stale report is not evidence of attention. */
+function focusedPages(input: SilenceInput): DeliveryPage[] {
+  return input.pages.filter((page) => page.focused && isFresh(page, input.now))
+}
+
+/**
+ * The reason to withhold this notification, or `null` to send it.
+ */
+export function silenceReason(input: SilenceInput): SilenceReason | null {
+  if (input.mode === 'never') return null
+  const focused = focusedPages(input)
+  if (focused.length === 0) return null
+  if (input.mode === 'tab') return 'watching-tab'
+  if (input.sessionId === null) return null
+  return focused.some((page) => page.sessionId === input.sessionId) ? 'watching-session' : null
+}

@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The wire contract shared by the host, the browser half, and the tests.
+ *
+ * Types and limits only: no validation library and no IO, so the browser
+ * bundle can import this module without pulling in the host toolchain. The
+ * host owns runtime validation in `host/validation.ts`.
+ */
+
+import type { ClickTarget, TargetKind } from './target.ts'
+
+/** Every endpoint lives under this prefix. */
+export const ROUTE_PREFIX = '/dnotify'
+
+/** Admission policy declared per route; there is no group default. */
+export type RouteAuth = 'anonymous' | 'required' | 'deny'
+
+/** HTTP method a route answers; `ANY` is the deny fallback. */
+export type RouteMethod = 'GET' | 'POST' | 'ANY'
+
+/** One row of the route table. */
+export interface RouteSpec {
+  readonly id: RouteId
+  readonly kind: 'exact' | 'prefix'
+  readonly path: string
+  readonly method: RouteMethod
+  readonly auth: RouteAuth
+  /** The handler verifies an HMAC token from `?t=`. */
+  readonly token: boolean
+  /** The handler requires the `X-DDN-Client: 1` request header. */
+  readonly clientHeader: boolean
+}
+
+/** Stable route identities; the status self-check enumerates them. */
+export type RouteId =
+  | 'sw'
+  | 'events'
+  | 'pages-report'
+  | 'ack'
+  | 'click'
+  | 'activate'
+  | 'status'
+  | 'fallback'
+
+/**
+ * The complete route table. The prefix row is registered last and catches
+ * everything under `/dnotify` that no exact row named, so an unknown path is
+ * rejected at admission instead of falling through to a handler.
+ */
+export const ROUTES = [
+  {
+    id: 'sw',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/sw.js`,
+    method: 'GET',
+    auth: 'anonymous',
+    token: false,
+    clientHeader: false,
+  },
+  {
+    id: 'events',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/events`,
+    method: 'GET',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
+  {
+    id: 'pages-report',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/pages/report`,
+    method: 'POST',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
+  {
+    id: 'ack',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/ack`,
+    method: 'POST',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
+  {
+    id: 'click',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/click`,
+    method: 'GET',
+    auth: 'anonymous',
+    token: true,
+    clientHeader: false,
+  },
+  {
+    id: 'activate',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/activate`,
+    method: 'POST',
+    auth: 'anonymous',
+    token: true,
+    clientHeader: false,
+  },
+  {
+    id: 'status',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/status`,
+    method: 'GET',
+    auth: 'required',
+    token: false,
+    clientHeader: false,
+  },
+  {
+    id: 'fallback',
+    kind: 'prefix',
+    path: ROUTE_PREFIX,
+    method: 'ANY',
+    auth: 'deny',
+    token: false,
+    clientHeader: false,
+  },
+] as const satisfies readonly RouteSpec[]
+
+/** SSE event names the host may send. */
+export const SSE_EVENTS = ['hello', 'deliver', 'bye'] as const
+
+/** One SSE event name. */
+export type SseEventName = (typeof SSE_EVENTS)[number]
+
+/** Which shell a page reports itself from. */
+export type Runtime = 'web' | 'desktop'
+
+/** `document.visibilityState` as the protocol narrows it. */
+export type PageVisibility = 'visible' | 'hidden'
+
+/** The delivery a browser page receives over SSE. */
+export interface Delivery {
+  readonly deliveryId: string
+  readonly target: ClickTarget
+  readonly title: string
+  readonly body: string
+  readonly tag: string
+  readonly createdAtMs: number
+  readonly deepLink: string
+}
+
+/** First SSE frame on every connection. */
+export interface HelloData {
+  readonly pageId: string
+  readonly serverTimeMs: number
+  readonly deliverySeq: number
+}
+
+/** Last SSE frame before the host closes a replaced or shutting-down stream. */
+export interface ByeData {
+  readonly reason: 'replaced' | 'shutdown'
+}
+
+/** Payload of `POST /dnotify/pages/report`. */
+export interface PageReport {
+  readonly pageId: string
+  readonly seq: number
+  readonly focused: boolean
+  readonly visibility: PageVisibility
+  readonly sessionId: string | null
+  readonly path: string
+  readonly runtime: Runtime
+}
+
+/** Body of a successful page report; 200 even when the update is refused as stale. */
+export interface PageReportResponse {
+  readonly accepted: boolean
+  readonly reason?: 'stale' | 'capacity'
+}
+
+/** Result a click handler reports after trying to reach its target. */
+export const ACK_RESULTS = [
+  'navigated',
+  'focus-failed',
+  'not-ready',
+  'no-window',
+  'open-failed',
+] as const
+
+/** One click outcome. */
+export type AckResult = (typeof ACK_RESULTS)[number]
+
+/** Which entrance observed the click. */
+export type ClickEntry = 'browser-sw' | 'http' | 'protocol' | 'desktop'
+
+/** Payload of `POST /dnotify/ack`. */
+export interface AckReport {
+  readonly clickId: string
+  readonly deliveryId: string
+  readonly entry: ClickEntry
+  readonly result: AckResult
+  readonly detail?: string
+}
+
+/** One page's runtime facts in `/status`. */
+export interface PageStatus {
+  readonly pageId: string
+  readonly focused: boolean
+  readonly sessionId: string | null
+  readonly streams: number
+  readonly seq: number
+  readonly lastSeenAgeMs: number
+}
+
+/** Native backend facts in `/status`. */
+export interface NativeStatus {
+  readonly backend: 'win32-toast' | 'linux-dbus' | 'none'
+  readonly available: boolean
+}
+
+/** Lifetime counters in `/status`. */
+export interface CounterSnapshot {
+  readonly deliveries: number
+  readonly browser: number
+  readonly native: number
+  readonly clicks: number
+  readonly dropped: number
+}
+
+/** One startup self-check row. */
+export interface SelfCheckItem {
+  readonly name: string
+  readonly ok: boolean
+  readonly detail?: string
+}
+
+/** Startup self-check result in `/status`. */
+export interface SelfCheckSnapshot {
+  readonly ok: boolean
+  readonly checks: readonly SelfCheckItem[]
+}
+
+/** One settled click in `/status`. */
+export interface RecentClick {
+  readonly clickId: string
+  readonly entry: ClickEntry
+  readonly result: AckResult
+  readonly targetKind: TargetKind
+  readonly pageId: string | null
+  readonly atMs: number
+}
+
+/** Payload of `GET /dnotify/status`; never contains a token, cookie, or full URL. */
+export interface StatusSnapshot {
+  readonly version: string
+  readonly dsh: string
+  readonly runtime: Runtime
+  readonly startedAtMs: number
+  readonly pages: readonly PageStatus[]
+  readonly native: NativeStatus
+  readonly counters: CounterSnapshot
+  readonly selfCheck: SelfCheckSnapshot
+  readonly entryUrl: boolean
+  readonly recentClicks: readonly RecentClick[]
+}
+
+/** Failure codes with their fixed HTTP status and title. */
+export const PROBLEM_CODES = {
+  'token-invalid': { status: 403, title: 'Notification token invalid' },
+  'token-expired': { status: 410, title: 'Notification token expired' },
+  'origin-mismatch': { status: 403, title: 'Cross-origin request rejected' },
+  'body-invalid': { status: 400, title: 'Request body invalid' },
+  'body-too-large': { status: 413, title: 'Request body too large' },
+  'rate-limited': { status: 429, title: 'Too many requests' },
+  'target-invalid': { status: 403, title: 'Notification target invalid' },
+  'desktop-unsupported': { status: 410, title: 'Desktop runtime cannot use this entrance' },
+  internal: { status: 500, title: 'Internal error' },
+} as const
+
+/** One failure code. */
+export type ProblemCode = keyof typeof PROBLEM_CODES
+
+/** Base URL used by RFC 9457 `type` values. */
+export const PROBLEM_BASE = 'https://github.com/Mvyvn/dsh-desktop-notify/problems/'
+
+/** RFC 9457 problem body. */
+export interface Problem {
+  readonly type: string
+  readonly title: string
+  readonly status: number
+  readonly detail: string
+  readonly instance: string
+}
+
+/** Fixed page-id shape; the client generates it, the host enforces its bounds. */
+export const PAGE_ID_PATTERN = /^p_[0-9a-f]{16}$/
+
+/** Fixed delivery-id shape. */
+export const DELIVERY_ID_PATTERN = /^d_[0-9a-f]{16}$/
+
+/** Fixed click-id shape. */
+export const CLICK_ID_PATTERN = /^c_[0-9a-f]{16}$/
+
+/**
+ * Hard limits. Every collection the host keeps is bounded by one of these,
+ * and every external text is measured in Unicode code points, not bytes.
+ */
+export const LIMITS = {
+  requestBodyBytes: 4 * 1024,
+  titleCodePoints: 200,
+  bodyCodePoints: 500,
+  tokenBytes: 2 * 1024,
+  pagesMax: 64,
+  pageIdleMs: 10 * 60 * 1000,
+  pageFreshMs: 2 * 60 * 1000,
+  ssePingMs: 25 * 1000,
+  sseQueueDepth: 16,
+} as const
+
+/** Header the browser half sends on every data route. */
+export const CLIENT_HEADER = 'x-ddn-client'
+
+/** Value of {@link CLIENT_HEADER}. */
+export const CLIENT_HEADER_VALUE = '1'
+
+/** Session and page context a notification is about. */
+export interface NotificationContext {
+  readonly sessionId: string | null
+  readonly sessionTitle: string | null
+  readonly pageId: string | null
+}
+
+/** One target a notification can open. */
+export interface NotificationTarget {
+  readonly target: ClickTarget
+}
