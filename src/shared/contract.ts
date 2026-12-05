@@ -267,11 +267,14 @@ export const PROBLEM_CODES = {
   'token-invalid': { status: 403, title: 'Notification token invalid' },
   'token-expired': { status: 410, title: 'Notification token expired' },
   'origin-mismatch': { status: 403, title: 'Cross-origin request rejected' },
+  'client-header-required': { status: 403, title: 'Client header required' },
   'body-invalid': { status: 400, title: 'Request body invalid' },
   'body-too-large': { status: 413, title: 'Request body too large' },
   'rate-limited': { status: 429, title: 'Too many requests' },
   'target-invalid': { status: 403, title: 'Notification target invalid' },
   'desktop-unsupported': { status: 410, title: 'Desktop runtime cannot use this entrance' },
+  forbidden: { status: 403, title: 'Forbidden' },
+  'server-busy': { status: 503, title: 'Notification service busy' },
   internal: { status: 500, title: 'Internal error' },
 } as const
 

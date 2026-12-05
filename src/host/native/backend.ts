@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The native notification port.
+ *
+ * Platform backends translate one bounded item into the OS notification
+ * service and report an activation through the callback they install. The
+ * port is deliberately smaller than any platform API: no retries, no
+ * scheduling, and no fallback between backends — the composition root selects
+ * one backend and the notifier calls it at most once per intent.
+ */
+
+import type { TargetKind } from '../../shared/target.ts'
+
+/** Everything a native backend may render or carry into an activation. */
+export interface NotificationItem {
+  readonly deliveryId: string
+  readonly title: string
+  readonly body: string
+  /** Replaces the previous notification with the same tag on platforms that support it. */
+  readonly tag: string
+  /**
+   * Already-issued activation URL for this delivery. Backends treat it as an
+   * opaque string: it contains a capability token and must never be logged.
+   */
+  readonly activationUrl: string
+  readonly targetKind: TargetKind
+  readonly createdAtMs: number
+}
+
+/** A backend failure with a reason safe to log. */
+export interface BackendFailure {
+  readonly ok: false
+  readonly reason: string
+}
+
+/** A backend success. */
+export interface BackendSuccess {
+  readonly ok: true
+}
+
+/** Result of showing one notification. */
+export type BackendResult = BackendSuccess | BackendFailure
+
+/**
+ * One platform notification service.
+ *
+ * `probe()` is a cheap availability check used by the startup self-check; it
+ * never throws. `show()` may reject only for a bug, and the notifier treats a
+ * rejection as a dropped native delivery.
+ */
+export interface NotificationBackend {
+  readonly kind: 'win32-toast' | 'linux-dbus'
+  probe(): Promise<boolean>
+  show(item: NotificationItem): Promise<BackendResult>
+  dispose(): Promise<void>
+}

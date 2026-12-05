@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The Cordis entry named by package.json.
+ *
+ * The export surface stays this small on purpose: `name`, `inject`, and
+ * `apply` are the whole contract the Loader needs. Everything else is built by
+ * the composition root after the context is validated.
+ */
+
+import { PLUGIN_VERSION } from '../shared/version.ts'
+import { compose } from './composition.ts'
+import { parseConfig } from './config.ts'
+import { asHostContext } from './dsh.ts'
+
+/** Cordis function-plugin name. */
+export const name = 'dsh-desktop-notify'
+
+/** The only required host service. */
+export const inject = ['webServer']
+
+/**
+ * Load the plugin.
+ *
+ * Configuration is validated before any service is built, so a typo fails the
+ * load with the offending key instead of silently disabling a channel.
+ */
+export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> {
+  const ctx = asHostContext(rawCtx)
+  const config = parseConfig(rawConfig)
+  try {
+    const composition = await compose(ctx, config)
+    ctx.effect(
+      () => () => {
+        void composition.dispose()
+      },
+      'dsh-desktop-notify: composition',
+    )
+    ctx.logger.info(
+      { version: PLUGIN_VERSION, silence: config.silence, native: config.native },
+      'plugin.started',
+    )
+  } catch (error) {
+    ctx.logger.error(
+      { version: PLUGIN_VERSION, error: error instanceof Error ? error.name : 'unknown' },
+      'plugin.start-failed',
+    )
+    throw error
+  }
+}
