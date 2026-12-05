@@ -113,6 +113,7 @@ export const ROUTES = [
     token: false,
     clientHeader: false,
   },
+
   {
     id: 'fallback',
     kind: 'prefix',
@@ -189,7 +190,7 @@ export const ACK_RESULTS = [
 export type AckResult = (typeof ACK_RESULTS)[number]
 
 /** Which entrance observed the click. */
-export type ClickEntry = 'browser-sw' | 'http' | 'protocol' | 'desktop'
+export type ClickEntry = 'browser-sw' | 'browser-page' | 'http' | 'protocol' | 'desktop'
 
 /** Payload of `POST /dnotify/ack`. */
 export interface AckReport {

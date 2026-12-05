@@ -26,6 +26,7 @@ import { asClientContext, type ClientContext, type SessionsLike, serviceOf } fro
 import { createEventStream } from './event-stream.ts'
 import { type NavigateOutcome, openTarget } from './navigate.ts'
 import { type NotificationRegistration, showDelivery } from './notify.ts'
+import { createPageNotifier, type PageNotifier } from './page-notify.ts'
 import { createPresence, type Presence } from './presence.ts'
 import { detectRuntime } from './runtime.ts'
 import { createSessionTracker } from './session-tracker.ts'
@@ -143,12 +144,40 @@ export function apply(rawCtx: unknown): void {
     presence.reportNow()
   }
 
+  const pageNotifier: PageNotifier = createPageNotifier({
+    focus: () => {
+      // Firefox restores the window on the first call more reliably when the
+      // notification surface is already closing; the second call asserts the
+      // focus after that animation. Both are single-shot, not polling.
+      window.focus()
+      window.setTimeout(() => {
+        window.focus()
+      }, 120)
+    },
+    onActivate: (delivery, clickId) => {
+      navigate(ctx, delivery.target, (outcome) => {
+        postAck({
+          clickId,
+          deliveryId: delivery.deliveryId,
+          entry: 'browser-page',
+          result: resultOf(outcome),
+          detail: outcome.ok ? delivery.target.kind : outcome.reason,
+        })
+      })
+    },
+  })
+
+  const closePageNotifications = (): void => {
+    pageNotifier.closeAll()
+  }
+  window.addEventListener('pagehide', closePageNotifications)
+
   const stream = createEventStream({
     pageId,
     document,
     window,
     onDelivery: (delivery: Delivery) => {
-      void presentDelivery(runtime, delivery)
+      void presentDelivery(runtime, delivery, pageNotifier)
     },
     onNavigate: (command) => {
       navigate(ctx, command.target)
@@ -224,13 +253,24 @@ export function apply(rawCtx: unknown): void {
       }
       window.removeEventListener('pointerdown', requestPermission)
       window.removeEventListener('keydown', requestPermission)
+      window.removeEventListener('pagehide', closePageNotifications)
+      pageNotifier.closeAll()
     },
     'dsh-desktop-notify: browser half',
   )
 }
 
-async function presentDelivery(runtime: Runtime, delivery: Delivery): Promise<void> {
+async function presentDelivery(
+  runtime: Runtime,
+  delivery: Delivery,
+  pageNotifier: PageNotifier,
+): Promise<void> {
   if (runtime !== 'web') return
+  // The page path keeps the click handler in the page, which is the only
+  // place a minimized Firefox window can be restored. The worker path is a
+  // fallback for a page that cannot construct a Notification.
+  const pageResult = pageNotifier.show(delivery)
+  if (pageResult.shown || pageResult.reason !== 'show-failed') return
   const registration = await registrationWithin(READY_TIMEOUT_MS)
   if (registration === null) return
   await showDelivery(registration, delivery)

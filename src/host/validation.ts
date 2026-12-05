@@ -36,7 +36,7 @@ const AckSchema = z
   .object({
     clickId: z.string().regex(CLICK_ID_PATTERN),
     deliveryId: z.string().regex(DELIVERY_ID_PATTERN),
-    entry: z.enum(['browser-sw', 'http', 'protocol', 'desktop']),
+    entry: z.enum(['browser-sw', 'browser-page', 'http', 'protocol', 'desktop']),
     result: z.enum(ACK_RESULTS),
     detail: z.string().max(200).optional(),
   })

@@ -55,6 +55,11 @@ export function fakeRequest(options: {
     socket: { remoteAddress: options.remoteAddress ?? '127.0.0.1' },
     body: options.body ?? '',
     resume: () => undefined,
+    async *[Symbol.asyncIterator]() {
+      if (options.body !== undefined && options.body.length > 0) {
+        yield Buffer.from(options.body, 'utf8')
+      }
+    },
   }
   return request as unknown as IncomingMessage & { body: string }
 }
