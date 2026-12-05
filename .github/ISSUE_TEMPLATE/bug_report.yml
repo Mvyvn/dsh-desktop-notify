@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a reproducible defect in the plugin.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reproducible defects need environment facts and the exact command or UI action.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One paragraph describing the observed behavior.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Plugin and DSH versions
+      placeholder: "plugin 3.0.0-rc.0, DSH 0.2.2-rc.5"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: "Windows 11, Firefox 140; or Linux, DSH Desktop"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction
+      description: Ordered steps with the notification target and session state.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant evidence
+      description: Sanitized logs or a click ledger excerpt. Never include tokens, cookies, or user data.
+    validations:
+      required: false

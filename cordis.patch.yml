@@ -1,0 +1,5 @@
+- insert:
+    - id: desktop-notify
+      name: "@mvyvn/dsh-desktop-notify"
+      config:
+        debug: false

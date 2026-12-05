@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+lib/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Runtime data and logs
+*.log
+npm-debug.log*
+.env
+.env.*
+!.env.example
+.tmp/
+.tmp-*
+test-results/
+
+# System and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.local
+
+# Local design records and research evidence stay in the working tree
+docs/v3/
+AGENTS.md
+.research/

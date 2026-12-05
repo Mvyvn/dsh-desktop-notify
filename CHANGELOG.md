@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
+
+## [Unreleased]
+
+### Added
+
+- Browser lane: page presence reporting, SSE delivery, page-level notifications that restore a minimized window on click, a service-worker fallback, deep-link fallback, and click acknowledgement.
+- Per-kind notification settings on the plugin page: one switch and one silence policy per event kind. v2 `types` rows are migrated onto the v3 kinds that survived (`task`→`turn-end`, `jobs`→`job-settled`, and so on), so an upgraded profile keeps the categories the user had disabled.
+- Notification-permission configuration on the plugin page: browser/native/debug switches, live volatile values, and a permission-listening modal with granted/default/denied/unsupported states. The plugin page's own switch is the master control; `enabled` remains accepted but hidden.
+- Event emoji in notification titles (`🚀`, `✅`, `🖥️`, `⏳`, `🧰`, `🕒`, `🗜️`, `🤖`, `🎯`, `⏰`).
+- Startup brief: one `🚀 DSH 插件启动简报` per process, counting only user-installed bundle rows (loaded / abnormal / disabled). When `dshmarket` is installed and enabled, the page reads its same-origin update summary and appends the upgradable count; clicking opens the sidebar Plugins page.
+- Persistent-terminal notifications: `terminal_open` / `terminal_close` tool events produce separate `🖥️ DSH 持久终端已启动` / `已终止` notifications instead of being mixed into background-job notifications.
+- Firefox compatibility row: only Firefox on Windows shows the managed preference and can set/revert `alerts.useSystemBackend.windows.notificationserver.enabled` by editing a marked block in `user.js`. On Windows the host asks Firefox to close gracefully, waits once, and relaunches the same profile with `-new-tab` for the current DSH page (the `token` query parameter is removed); a refused close or a still-running process is reported instead of being force-killed. Linux Firefox does not read this Windows-only preference or run the extra compatibility gate. The host route is owner-only and accepts no client-supplied path.
+- Browser notification gating: when the page permission is not `granted`, or a Firefox-on-Windows page still needs the compatibility preference, the browser switch is forced off and disabled, the main status reads “权限不足，禁用浏览器通知”, and presence reports `browserReady: false` so the host chooses the native lane. Granting permission or finishing the Firefox setup restores the switch without a manual toggle.
+- Self-contained plugin-page styles: a scoped stylesheet with DSH theme tokens, a keyboard-operable listbox, hover/active/focus-visible/disabled states, and a `prefers-reduced-motion` branch. It does not depend on dsh-claude-style.
+- Native lane: Windows Toast with AUMID/protocol registration and PowerShell forwarder; Linux notification over a minimal D-Bus client with `ActionInvoked` handling.
+- Activation: HMAC capability tokens, token-gated `/click` and `/activate`, one-shot deep links for closed pages, and desktop window raise before SSE delivery.
+- Host ingress: explicit per-route authentication, page registry with sequence and capacity bounds, rate limits, and an RFC 9457 problem body.
+- Observability: owner-only `/status`, startup self-check, redacted logging boundary, and a rotating click ledger.
+- Tooling: TypeScript 7.1-rc, Biome, vitest, fast-check, esbuild client bundle, and a dependency-direction guard.
+
+### Changed
+
+- Notification bodies follow v2's `workspace/session:detail` layout. The session title comes from DSH's `sessionTitle` service and the workspace from the session's working directory; when neither exists the body is the detail alone, never the literal word “会话”. Completed turns use the first paragraph of the last assistant output, and a trailing full-width or ASCII colon is omitted from the quoted body; abort reasons use v2's full-width parentheses (`被 hook 中止（原因）`, `出错（原因）`, `异常中断（原因）`); approvals use `[工具]（详情）`; blocked goals use `目标（阻塞原因）`.
+- Event titles follow v2's table, including `🤖 DSH 后台子代理已完成` (not “结束”) and `🗜️ DSH 上下文已压缩` (the body remains “上下文已智能压缩”). Job, approval, team-task, goal, schedule and subagent notifications use the event's own label/reason/objective/title; subagent and job click targets resolve to the top-level session.
+- Plugin settings use the plugin page's native switch as the master control; the flat settings section now exposes a browser-notification switch (falling back to the native lane when off), the native switch, debug logging, and one switch/silence row per kind. The old `enabled` field is accepted but hidden. The two cards are titled 全局通知配置 / 逐项通知配置, per-kind labels are 会话任务 / 后台任务 / 子代理, and the dual-lane status reads 双通知管线运行正常.
+- A notification decides its lane once; a failed browser write is dropped instead of falling back to native, so one event cannot produce two notifications.
+- A service-worker click no longer acknowledges the handoff as `navigated`. The page acknowledges the real `openSession` outcome; the worker only acks a failed handoff or the no-window path.
+- The DSH runtime version is reported as `unknown` because 0.2.2 exposes no version service; the compatibility range is enforced by `engines.dsh` at load time.
+- Plugin settings are volatile: a switch writes through the host configuration service and the running notifier reads the new value without a restart. The page no longer asks from an unrelated first click.
+- Installation is documented as two DSH plugin-manager paths (npm and GitHub); GitHub installs run a `prepare` build, so no manual `npm pack` or `dsh plugin add` step is required.
+
+### Fixed
+
+- Windows native Toast clicks now open the loopback `/dnotify/click` landing page instead of a `dsh-notify:` custom scheme, which Windows 11 does not deliver from an unpackaged toast. A missing page becomes a new authenticated tab; an attached page receives the SSE navigation and the landing tab remains closable.
+- The dark-theme switch knob uses the base color on the light brand track instead of white-on-white; disabled controls dim their labels and switches consistently.
+- Plugin-page buttons, switches and the silence menu now animate with transform/opacity transitions; the old inline styles could not express hover or focus states.
+
+### Security
+
+- OS entrances require a 24-hour HMAC token bound to the current origin; data routes require a DSH Peer, same-origin request, and `X-DDN-Client: 1`.
+- The startup entry URL stays in memory and only appears in a `/click` redirect. Logs and the ledger never contain tokens, cookies, or notification bodies.
+
+### Known limitations
+
+- The npm package is not published yet; the npm install entry becomes usable after the first publish.
+- The Linux D-Bus backend has not been tested against a real session bus.
+- DSH Desktop paths have not been tested on a real desktop build.
+- DSH Desktop without an attached page can only raise the shell window; `dsh://open` carries no session parameter.
+- DSH Desktop native clicks have not been exercised end-to-end: Windows Toast reaches `/dnotify/click`, which reports `desktop-unsupported`; the `/dnotify/activate` raise-and-deliver path is covered by tests, not by a real desktop click.
+- DSH 0.2.3 is inside the declared compatibility range but has not been exercised.
+- DSH 0.2.2 has no public client entry for the Settings dialog, so the `settings-plugins` target reports unavailable instead of guessing at DOM.
+- Windows Toast display costs roughly 600 ms per notification because the helper is a short-lived PowerShell process.
+- Firefox on Windows: keep `alerts.useSystemBackend.windows.notificationserver.enabled=false`. With `false`, the click reaches the page and restores the window, but Windows does not grant the browser foreground permission, so the window may stay behind other applications. With `true`, the Windows Notification Server owns the click and the page/Service Worker never receives it; even the restore does not happen. The plugin keeps the `false` behavior and does not forge foreground rights.
+- Windows native Toast clicks open a browser tab. Without an attached page that tab is the target; with an attached page it is a closable explanation tab that the browser will not let the page close.
