@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The page's delivery stream.
+ *
+ * `EventSource` cannot send `X-DDN-Client`, so the stream is a fetch with a
+ * streaming reader and a small SSE parser. Reconnection is event-driven:
+ * `online` and a visible tab retry at once, and one single-shot delay retries
+ * a failed connection. There is no recurring poll.
+ */
+
+import type { Delivery, HelloData, NavigateCommand } from '../shared/contract.ts'
+import { type ClickTarget, decodeTarget } from '../shared/target.ts'
+
+/** One parsed SSE block. */
+export interface SseMessage {
+  readonly event: string
+  readonly data: string
+}
+
+/** Incremental SSE parser; `push` accepts arbitrary transport chunks. */
+export function createSseParser(onMessage: (message: SseMessage) => void): {
+  push(chunk: string): void
+} {
+  let buffer = ''
+  return {
+    push(chunk) {
+      buffer += chunk.replace(/\r\n/g, '\n')
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        emit(block, onMessage)
+        boundary = buffer.indexOf('\n\n')
+      }
+    },
+  }
+}
+
+function emit(block: string, onMessage: (message: SseMessage) => void): void {
+  let event = 'message'
+  const data: string[] = []
+  for (const line of block.split('\n')) {
+    if (line.length === 0 || line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon < 0 ? line : line.slice(0, colon)
+    const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
+    if (field === 'event') event = value
+    else if (field === 'data') data.push(value)
+  }
+  if (data.length === 0) return
+  onMessage({ event, data: data.join('\n') })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isTarget(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'none':
+      return true
+    case 'session':
+      return (
+        typeof value.sessionId === 'string' && decodeTarget(`session:${value.sessionId}`) !== null
+      )
+    case 'page':
+      return value.page === 'plugins' || value.page === 'settings-plugins'
+    case 'url':
+      return (
+        typeof value.url === 'string' &&
+        decodeTarget(`url:${encodeURIComponent(value.url)}`) !== null
+      )
+    default:
+      return false
+  }
+}
+
+/** Narrow a wire delivery before it reaches the presentation layer. */
+export function parseDelivery(value: unknown): Delivery | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.deliveryId !== 'string' ||
+    typeof value.title !== 'string' ||
+    typeof value.body !== 'string' ||
+    typeof value.tag !== 'string' ||
+    typeof value.deepLink !== 'string' ||
+    typeof value.createdAtMs !== 'number' ||
+    !Number.isFinite(value.createdAtMs) ||
+    !isTarget(value.target)
+  ) {
+    return null
+  }
+  return {
+    deliveryId: value.deliveryId,
+    title: value.title,
+    body: value.body,
+    tag: value.tag,
+    deepLink: value.deepLink,
+    createdAtMs: value.createdAtMs,
+    target: value.target as Delivery['target'],
+  }
+}
+
+/** Narrow a navigate command; the target is the only navigable field. */
+export function parseNavigate(value: unknown): NavigateCommand | null {
+  if (!isRecord(value)) return null
+  if (
+    typeof value.clickId !== 'string' ||
+    typeof value.deepLink !== 'string' ||
+    typeof value.atMs !== 'number' ||
+    !Number.isFinite(value.atMs) ||
+    !isTarget(value.target)
+  ) {
+    return null
+  }
+  return {
+    clickId: value.clickId,
+    target: value.target as ClickTarget,
+    deepLink: value.deepLink,
+    atMs: value.atMs,
+  }
+}
+
+/** Options for one page's stream. */
+export interface EventStreamOptions {
+  readonly pageId: string
+  readonly endpoint?: string
+  readonly fetchImpl?: typeof fetch
+  readonly document: Document
+  readonly window: Window
+  readonly onDelivery: (delivery: Delivery) => void
+  readonly onNavigate?: (command: NavigateCommand) => void
+  readonly onHello?: (hello: HelloData) => void
+  readonly onState?: (state: 'open' | 'closed') => void
+  readonly retryDelayMs?: number
+}
+
+/** The running stream. */
+export interface EventStream {
+  start(): void
+  dispose(): void
+  readonly connected: boolean
+}
+
+/** Create (but do not start) the stream. */
+export function createEventStream(options: EventStreamOptions): EventStream {
+  const endpoint = options.endpoint ?? '/dnotify/events'
+  const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const retryDelayMs = options.retryDelayMs ?? 3_000
+  let controller: AbortController | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
+  let stopped = false
+  let connecting = false
+  let open = false
+  let connectSeq = 0
+  let failures = 0
+
+  const clearRetry = (): void => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+  }
+
+  const scheduleRetry = (): void => {
+    if (disposed || stopped || retryTimer !== undefined) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      void connect()
+    }, retryDelayMs)
+  }
+
+  const handle = (message: SseMessage): void => {
+    if (message.event === 'hello') {
+      try {
+        const hello = JSON.parse(message.data) as HelloData
+        options.onHello?.(hello)
+      } catch {
+        // A malformed hello only costs diagnostics; the stream still works.
+      }
+      return
+    }
+    if (message.event === 'bye') {
+      stopped = true
+      clearRetry()
+      return
+    }
+    if (message.event !== 'deliver' && message.event !== 'navigate') return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(message.data)
+    } catch {
+      return
+    }
+    if (message.event === 'deliver') {
+      const delivery = parseDelivery(parsed)
+      if (delivery !== null) options.onDelivery(delivery)
+      return
+    }
+    const command = parseNavigate(parsed)
+    if (command !== null) options.onNavigate?.(command)
+  }
+
+  const connect = async (): Promise<void> => {
+    if (disposed || connecting) return
+    connecting = true
+    stopped = false
+    clearRetry()
+    controller?.abort()
+    const controllerForRun = new AbortController()
+    controller = controllerForRun
+    connectSeq += 1
+    const url = `${endpoint}?pageId=${encodeURIComponent(options.pageId)}&seq=${String(connectSeq)}`
+    try {
+      const response = await fetchImpl(url, {
+        method: 'GET',
+        headers: { 'x-ddn-client': '1' },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controllerForRun.signal,
+      })
+      if (!response.ok || response.body === null) {
+        if (response.status === 401 || response.status === 403) stopped = true
+        return
+      }
+      open = true
+      failures = 0
+      options.onState?.('open')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      const parser = createSseParser(handle)
+      while (!disposed && !stopped) {
+        const { done, value } = await reader.read()
+        if (done) break
+        parser.push(decoder.decode(value, { stream: true }))
+      }
+    } catch {
+      // Abort and network errors both land here; only a running, not-yet-
+      // stopped stream retries.
+    } finally {
+      connecting = false
+      if (open) {
+        open = false
+        options.onState?.('closed')
+      }
+      // Three single-shot retries cover a restart; after that only a browser
+      // online event or a visible tab reconnects. This is the ceiling that
+      // keeps a dead host from becoming a polling loop.
+      if (!disposed && !stopped && failures < 3) {
+        failures += 1
+        scheduleRetry()
+      }
+    }
+  }
+
+  const onOnline = (): void => {
+    stopped = false
+    failures = 0
+    void connect()
+  }
+  const onVisibility = (): void => {
+    if (options.document.visibilityState === 'visible') {
+      stopped = false
+      failures = 0
+      void connect()
+    }
+  }
+
+  return {
+    start() {
+      if (disposed || connecting || open) return
+      options.window.addEventListener('online', onOnline)
+      options.document.addEventListener('visibilitychange', onVisibility)
+      void connect()
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      clearRetry()
+      controller?.abort()
+      options.window.removeEventListener('online', onOnline)
+      options.document.removeEventListener('visibilitychange', onVisibility)
+    },
+    get connected() {
+      return open
+    },
+  }
+}

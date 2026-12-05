@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
+
+/**
+ * The browser half of the plugin.
+ *
+ * One page load owns one page id, one presence reporter, and one delivery
+ * stream. The page shows notifications through the service worker so a click
+ * survives the page being closed; on desktop the host uses the native lane and
+ * this half only reports presence and executes `navigate` commands.
+ */
+
+import {
+  type AckReport,
+  type AckResult,
+  CLIENT_HEADER,
+  CLIENT_HEADER_VALUE,
+  type Delivery,
+  type PageReport,
+  type Runtime,
+} from '../shared/contract.ts'
+import { makePageId } from '../shared/ids.ts'
+import type { ClickTarget } from '../shared/target.ts'
+import { readDeepLink, withoutDeepLink } from './deeplink.ts'
+import { asClientContext, type ClientContext, type SessionsLike, serviceOf } from './dsh-ctx.ts'
+import { createEventStream } from './event-stream.ts'
+import { type NavigateOutcome, openTarget } from './navigate.ts'
+import { type NotificationRegistration, showDelivery } from './notify.ts'
+import { createPresence, type Presence } from './presence.ts'
+import { detectRuntime } from './runtime.ts'
+import { createSessionTracker } from './session-tracker.ts'
+import { parseNavigateMessage } from './sw-message.ts'
+
+const REPORT_ENDPOINT = '/dnotify/pages/report'
+const ACK_ENDPOINT = '/dnotify/ack'
+const SW_URL = '/dnotify/sw.js'
+const READY_TIMEOUT_MS = 3_000
+const ACK_TIMEOUT_MS = 1_500
+
+function sendReport(report: PageReport, keepalive: boolean): void {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    [CLIENT_HEADER]: CLIENT_HEADER_VALUE,
+  }
+  void fetch(REPORT_ENDPOINT, {
+    method: 'POST',
+    headers,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    keepalive,
+    body: JSON.stringify(report),
+    ...(keepalive ? {} : { signal: AbortSignal.timeout(5_000) }),
+  }).catch(() => undefined)
+}
+
+function postAck(report: AckReport): void {
+  void fetch(ACK_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      [CLIENT_HEADER]: CLIENT_HEADER_VALUE,
+    },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: JSON.stringify(report),
+    signal: AbortSignal.timeout(ACK_TIMEOUT_MS),
+  }).catch(() => undefined)
+}
+
+function resultOf(outcome: NavigateOutcome): AckResult {
+  if (outcome.ok) return 'navigated'
+  return outcome.reason === 'not-ready' ? 'not-ready' : 'open-failed'
+}
+
+/**
+ * Run a target now, or once the workspace service appears.
+ *
+ * Plugin activation order is not guaranteed, so a deep link can arrive before
+ * `uiWorkspace` exists. The retry is driven by the service-registration event,
+ * not a timer: nothing polls.
+ */
+function navigate(
+  ctx: ClientContext,
+  target: ClickTarget,
+  onOutcome?: (outcome: NavigateOutcome) => void,
+): void {
+  const first = openTarget(ctx, target)
+  if (first.ok || first.reason !== 'not-ready') {
+    onOutcome?.(first)
+    return
+  }
+  let off: (() => void) | undefined
+  off = ctx.on('internal/service', (name) => {
+    if (name !== 'uiWorkspace') return
+    off?.()
+    onOutcome?.(openTarget(ctx, target))
+  })
+}
+
+async function registrationWithin(ms: number): Promise<NotificationRegistration | null> {
+  if (!('serviceWorker' in navigator)) return null
+  try {
+    const ready = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), ms)
+      }),
+    ])
+    return ready === null ? null : (ready as unknown as NotificationRegistration)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Load the browser half. Called by the shell's client module loader; the same
+ * function is registered by `register.ts`.
+ */
+export function apply(rawCtx: unknown): void {
+  const ctx = asClientContext(rawCtx)
+  const runtime = detectRuntime(location)
+  const pageId = makePageId()
+  const sessions = serviceOf<SessionsLike>(ctx, 'sessions')
+
+  let reportNow: () => void = () => undefined
+  const tracker = createSessionTracker({
+    sessions,
+    onChange: () => {
+      reportNow()
+    },
+  })
+
+  const presence: Presence = createPresence({
+    pageId,
+    runtime,
+    document,
+    window,
+    location,
+    getSessionId: () => tracker.current(),
+    send: sendReport,
+  })
+  reportNow = () => {
+    presence.reportNow()
+  }
+
+  const stream = createEventStream({
+    pageId,
+    document,
+    window,
+    onDelivery: (delivery: Delivery) => {
+      void presentDelivery(runtime, delivery)
+    },
+    onNavigate: (command) => {
+      navigate(ctx, command.target)
+    },
+  })
+
+  const onWorkerMessage = (event: MessageEvent): void => {
+    const parsed = parseNavigateMessage(event.data)
+    if (parsed === null) return
+    navigate(ctx, parsed.target, (outcome) => {
+      postAck({
+        clickId: parsed.message.clickId,
+        deliveryId: parsed.message.deliveryId,
+        entry: 'browser-sw',
+        result: resultOf(outcome),
+        detail: outcome.ok ? parsed.target.kind : outcome.reason,
+      })
+    })
+  }
+
+  if (runtime === 'web' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.register(SW_URL, { scope: '/' }).catch(() => undefined)
+    navigator.serviceWorker.addEventListener('message', onWorkerMessage)
+  }
+
+  // A link opened by the OS carries its target in the fragment; consume it
+  // once and remove only this plugin's key so a reload does not navigate again.
+  const initialTarget = readDeepLink(location.hash)
+  if (initialTarget !== null) {
+    const nextHash = withoutDeepLink(location.hash)
+    try {
+      history.replaceState(null, '', `${location.pathname}${location.search}${nextHash}`)
+    } catch {
+      // A sandboxed page may refuse history writes; navigating still works.
+    }
+    navigate(ctx, initialTarget)
+  }
+
+  stream.start()
+  presence.reportNow()
+
+  ctx.effect(
+    () => () => {
+      presence.dispose()
+      stream.dispose()
+      tracker.dispose()
+      if (runtime === 'web' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onWorkerMessage)
+      }
+    },
+    'dsh-desktop-notify: browser half',
+  )
+}
+
+async function presentDelivery(runtime: Runtime, delivery: Delivery): Promise<void> {
+  if (runtime !== 'web') return
+  const registration = await registrationWithin(READY_TIMEOUT_MS)
+  if (registration === null) return
+  await showDelivery(registration, delivery)
+}
