@@ -42,6 +42,7 @@ export type RouteId =
   | 'click'
   | 'activate'
   | 'status'
+  | 'firefox-pref'
   | 'fallback'
 
 /**
@@ -113,6 +114,15 @@ export const ROUTES = [
     token: false,
     clientHeader: false,
   },
+  {
+    id: 'firefox-pref',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/firefox-pref`,
+    method: 'POST',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
 
   {
     id: 'fallback',
@@ -136,6 +146,9 @@ export type Runtime = 'web' | 'desktop'
 
 /** `document.visibilityState` as the protocol narrows it. */
 export type PageVisibility = 'visible' | 'hidden'
+
+/** Browser notification permission as the page reports it. */
+export type PagePermission = 'granted' | 'denied' | 'default' | 'unsupported'
 
 /** The delivery a browser page receives over SSE. */
 export interface Delivery {
@@ -169,6 +182,10 @@ export interface PageReport {
   readonly sessionId: string | null
   readonly path: string
   readonly runtime: Runtime
+  /** Optional for wire compatibility with pages that predate the field. */
+  readonly permission?: PagePermission
+  /** False when a Firefox page still needs the compatibility preference. */
+  readonly browserReady?: boolean
 }
 
 /** Body of a successful page report; 200 even when the update is refused as stale. */
@@ -341,6 +358,20 @@ export interface NotificationContext {
   readonly sessionId: string | null
   readonly sessionTitle: string | null
   readonly pageId: string | null
+}
+
+/** Actions the plugin page may ask the host to perform on the Firefox profile. */
+export type FirefoxPrefAction = 'status' | 'set' | 'revert'
+
+/** One Firefox profile's notification-backend preference state. */
+export interface FirefoxPrefSnapshot {
+  readonly available: boolean
+  readonly profile: string | null
+  readonly configured: boolean
+  readonly managed: boolean
+  readonly value: boolean | null
+  /** Present only when the request asked the host to restart Firefox. */
+  readonly restart?: 'ok' | 'failed' | 'unsupported'
 }
 
 /** One target a notification can open. */

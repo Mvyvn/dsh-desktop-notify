@@ -24,12 +24,16 @@ import type { ClickTarget } from '../shared/target.ts'
 import { readDeepLink, withoutDeepLink } from './deeplink.ts'
 import { asClientContext, type ClientContext, type SessionsLike, serviceOf } from './dsh-ctx.ts'
 import { createEventStream } from './event-stream.ts'
+import { isFirefoxOnWindows, readFirefoxPref } from './firefox-pref.ts'
 import { type NavigateOutcome, openTarget } from './navigate.ts'
 import { type NotificationRegistration, showDelivery } from './notify.ts'
 import { createPageNotifier, type PageNotifier } from './page-notify.ts'
+import { installPermissionPrompt, watchPermission } from './permission-prompt.ts'
 import { createPresence, type Presence } from './presence.ts'
 import { detectRuntime } from './runtime.ts'
 import { createSessionTracker } from './session-tracker.ts'
+import { type ReactLike, registerSettingsUi } from './settings-ui.ts'
+import { reportStartup } from './startup.ts'
 import { parseNavigateMessage } from './sw-message.ts'
 
 const REPORT_ENDPOINT = '/dnotify/pages/report'
@@ -115,15 +119,17 @@ async function registrationWithin(ms: number): Promise<NotificationRegistration 
 
 /**
  * Load the browser half. Called by the shell's client module loader; the same
- * function is registered by `register.ts`.
+ * function is registered by `register.ts`. `ui.react` is the shell's React
+ * module, passed only by the real loader so tests never need a renderer.
  */
-export function apply(rawCtx: unknown): void {
+export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
   const ctx = asClientContext(rawCtx)
   const runtime = detectRuntime(location)
   const pageId = makePageId()
   const sessions = serviceOf<SessionsLike>(ctx, 'sessions')
 
   let reportNow: () => void = () => undefined
+  let browserReady = !isFirefoxOnWindows()
   const tracker = createSessionTracker({
     sessions,
     onChange: () => {
@@ -138,10 +144,18 @@ export function apply(rawCtx: unknown): void {
     window,
     location,
     getSessionId: () => tracker.current(),
+    getBrowserReady: () => browserReady,
     send: sendReport,
   })
   reportNow = () => {
     presence.reportNow()
+  }
+
+  if (runtime === 'web' && isFirefoxOnWindows()) {
+    void readFirefoxPref().then((snapshot) => {
+      browserReady = snapshot === null ? true : snapshot.configured
+      reportNow()
+    })
   }
 
   const pageNotifier: PageNotifier = createPageNotifier({
@@ -171,6 +185,21 @@ export function apply(rawCtx: unknown): void {
     pageNotifier.closeAll()
   }
   window.addEventListener('pagehide', closePageNotifications)
+
+  if (runtime === 'web') {
+    installPermissionPrompt(ctx)
+    if (ui !== undefined) {
+      registerSettingsUi(ctx, { react: ui.react as ReactLike })
+    }
+    void reportStartup()
+  }
+
+  const stopPermissionReporting =
+    runtime === 'web'
+      ? watchPermission(() => {
+          presence.reportNow()
+        })
+      : () => undefined
 
   const stream = createEventStream({
     pageId,
@@ -203,30 +232,6 @@ export function apply(rawCtx: unknown): void {
     navigator.serviceWorker.addEventListener('message', onWorkerMessage)
   }
 
-  // Browsers only grant notification permission from a user gesture. Ask once
-  // on the first interaction instead of dropping every delivery silently when
-  // the permission is still `default`; a denied or dismissed prompt is never
-  // re-asked by this page load.
-  const requestPermission = (): void => {
-    if (
-      runtime === 'web' &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'default'
-    ) {
-      void Notification.requestPermission().catch(() => undefined)
-    }
-    window.removeEventListener('pointerdown', requestPermission)
-    window.removeEventListener('keydown', requestPermission)
-  }
-  if (
-    runtime === 'web' &&
-    typeof Notification !== 'undefined' &&
-    Notification.permission === 'default'
-  ) {
-    window.addEventListener('pointerdown', requestPermission)
-    window.addEventListener('keydown', requestPermission)
-  }
-
   // A link opened by the OS carries its target in the fragment; consume it
   // once and remove only this plugin's key so a reload does not navigate again.
   const initialTarget = readDeepLink(location.hash)
@@ -251,9 +256,8 @@ export function apply(rawCtx: unknown): void {
       if (runtime === 'web' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onWorkerMessage)
       }
-      window.removeEventListener('pointerdown', requestPermission)
-      window.removeEventListener('keydown', requestPermission)
       window.removeEventListener('pagehide', closePageNotifications)
+      stopPermissionReporting()
       pageNotifier.closeAll()
     },
     'dsh-desktop-notify: browser half',

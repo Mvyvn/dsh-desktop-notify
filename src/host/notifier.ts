@@ -14,6 +14,7 @@ import { decideLane } from '../domain/lane.ts'
 import type { NotificationIntent } from '../domain/notification.ts'
 import type { Delivery, Runtime } from '../shared/contract.ts'
 import { type DeliveryId, makeDeliveryId } from '../shared/ids.ts'
+import { kindSettingOf } from '../shared/kinds.ts'
 import type { ClickTarget } from '../shared/target.ts'
 import type { PluginConfig } from './config.ts'
 import type { LoggerLike } from './dsh.ts'
@@ -69,13 +70,16 @@ export function createNotifier(deps: NotifierDeps): Notifier {
 
   return {
     async notify(intent) {
-      if (!deps.config.enabled) {
-        return { lane: 'silent', delivered: false, reason: 'disabled' }
+      const setting = kindSettingOf(deps.config.kindSettings, intent.kind, deps.config.silence)
+      if (!setting.enabled) {
+        deps.log.debug({ kind: intent.kind }, 'lane.kind-disabled')
+        return { lane: 'silent', delivered: false, reason: 'kind-disabled' }
       }
       const lane = decideLane({
         runtime: deps.runtime(),
         sessionId: sessionIdOf(intent.target),
-        mode: deps.config.silence,
+        mode: setting.silence,
+        browser: deps.config.browser,
         pages: deps.registry.deliveryPages(),
         now: deps.now(),
       })

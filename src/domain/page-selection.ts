@@ -9,7 +9,7 @@
  * breaks ties so the choice is deterministic for a given snapshot.
  */
 
-import { LIMITS } from '../shared/contract.ts'
+import { LIMITS, type PagePermission } from '../shared/contract.ts'
 
 /** The page facts delivery and silence decisions need. */
 export interface DeliveryPage {
@@ -18,6 +18,10 @@ export interface DeliveryPage {
   readonly sessionId: string | null
   readonly lastSeenMs: number
   readonly streams: number
+  /** Missing means an older page report; treat it as browser-capable. */
+  readonly permission?: PagePermission
+  /** False when the page's browser/firefox setup cannot deliver. */
+  readonly browserReady?: boolean
 }
 
 /** Elapsed time clamped at zero, so a clock jump cannot look like the future. */
@@ -25,9 +29,11 @@ export function ageMs(lastSeenMs: number, now: number): number {
   return Math.max(0, now - lastSeenMs)
 }
 
-/** Whether a page is attached and has reported inside the idle window. */
+/** Whether a page is attached, allowed to notify, and fresh enough. */
 export function isDeliverable(page: DeliveryPage, now: number): boolean {
-  return page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageIdleMs
+  const permitted = page.permission === undefined || page.permission === 'granted'
+  const ready = page.browserReady !== false
+  return permitted && ready && page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageIdleMs
 }
 
 /** Whether a page is fresh enough to make a silence decision. */

@@ -10,7 +10,7 @@
  * `keepalive` so the browser finishes the request while the page unloads.
  */
 
-import type { PageReport, PageVisibility, Runtime } from '../shared/contract.ts'
+import type { PagePermission, PageReport, PageVisibility, Runtime } from '../shared/contract.ts'
 
 /** DOM surface used by presence; `Document` and `Window` satisfy it. */
 export interface PresenceDocument {
@@ -44,6 +44,8 @@ export interface PresenceOptions {
   readonly window: PresenceWindow
   readonly location: PresenceLocation
   readonly getSessionId: () => string | null
+  readonly getPermission?: () => PagePermission
+  readonly getBrowserReady?: () => boolean
   readonly send: (report: PageReport, keepalive: boolean) => void
 }
 
@@ -55,6 +57,19 @@ export interface Presence {
 }
 
 const PATH_MAX = 2048
+
+/** Read the browser's notification permission for the presence report. */
+export function readPagePermission(): PagePermission {
+  if (typeof Notification === 'undefined') return 'unsupported'
+  switch (Notification.permission) {
+    case 'granted':
+      return 'granted'
+    case 'denied':
+      return 'denied'
+    default:
+      return 'default'
+  }
+}
 
 /**
  * Wire one page's DOM events to reports.
@@ -83,6 +98,8 @@ export function createPresence(options: PresenceOptions): Presence {
         sessionId: options.getSessionId(),
         path,
         runtime: options.runtime,
+        permission: options.getPermission?.() ?? readPagePermission(),
+        browserReady: options.getBrowserReady?.() ?? true,
       },
       keepalive,
     )

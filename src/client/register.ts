@@ -19,5 +19,8 @@ if (loader === undefined) {
 
 loader.load({
   id: __DDN_CLIENT_ID__,
-  factory: () => ({ apply }),
+  factory: (require) => ({
+    inject: ['slots', 'configForms'],
+    apply: (ctx: unknown) => apply(ctx, { react: require('react') }),
+  }),
 })

@@ -72,14 +72,14 @@ afterEach(async () => {
 
 describe('parseConfig', () => {
   it('applies defaults and accepts explicit values', () => {
-    expect(parseConfig(undefined)).toEqual({
-      enabled: true,
+    expect(parseConfig(undefined)).toMatchObject({
+      browser: true,
       silence: 'session',
       native: true,
       debug: false,
     })
-    expect(parseConfig({ silence: 'tab', native: false })).toEqual({
-      enabled: true,
+    expect(parseConfig({ silence: 'tab', native: false })).toMatchObject({
+      browser: true,
       silence: 'tab',
       native: false,
       debug: false,
@@ -101,7 +101,8 @@ describe('parseConfig', () => {
       ledBuzzer: true,
       ledBrightness: 75,
     })
-    expect(config).toEqual({ enabled: true, silence: 'session', native: true, debug: false })
+    expect(config).toMatchObject({ browser: true, silence: 'session', native: true, debug: false })
+    expect(config.kindSettings).toHaveLength(8)
   })
 })
 
@@ -135,6 +136,7 @@ describe('plugin load', () => {
       '/dnotify/activate',
       '/dnotify/click',
       '/dnotify/events',
+      '/dnotify/firefox-pref',
       '/dnotify/pages/report',
       '/dnotify/status',
       '/dnotify/sw.js',

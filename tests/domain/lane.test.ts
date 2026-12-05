@@ -21,7 +21,13 @@ function page(overrides: Partial<DeliveryPage> & { pageId: string }): DeliveryPa
 const focused = page({ pageId: 'p_0000000000000001', focused: true })
 
 describe('decideLane', () => {
-  const base = { sessionId: 'session-target', mode: 'session' as const, pages: [focused], now: NOW }
+  const base = {
+    sessionId: 'session-target',
+    mode: 'session' as const,
+    browser: true,
+    pages: [focused],
+    now: NOW,
+  }
 
   it('uses the browser lane when a web page is attached', () => {
     expect(decideLane({ ...base, runtime: 'web' })).toEqual({
@@ -30,8 +36,30 @@ describe('decideLane', () => {
     })
   })
 
+  it('uses the native lane when browser notifications are disabled', () => {
+    expect(decideLane({ ...base, runtime: 'web', browser: false })).toEqual({ kind: 'native' })
+  })
+
   it('uses the native lane when no web page is attached', () => {
     expect(decideLane({ ...base, runtime: 'web', pages: [] })).toEqual({ kind: 'native' })
+  })
+
+  it('never sends a browser notification to a page without permission', () => {
+    const blocked = page({
+      pageId: 'p_0000000000000002',
+      focused: true,
+      permission: 'default',
+    })
+    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({ kind: 'native' })
+  })
+
+  it('never sends a browser notification to a Firefox page needing compatibility setup', () => {
+    const blocked = page({
+      pageId: 'p_0000000000000003',
+      focused: true,
+      browserReady: false,
+    })
+    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({ kind: 'native' })
   })
 
   it('uses the native lane on desktop even while a page is attached', () => {

@@ -29,6 +29,11 @@ const PageReportSchema = z
     sessionId: z.string().regex(SESSION_ID_PATTERN).nullable(),
     path: z.string().max(2048),
     runtime: z.enum(['web', 'desktop']).default('web'),
+    permission: z
+      .enum(['granted', 'denied', 'default', 'unsupported'])
+      .optional()
+      .default('granted'),
+    browserReady: z.boolean().optional().default(true),
   })
   .strict()
 

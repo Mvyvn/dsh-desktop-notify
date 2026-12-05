@@ -33,13 +33,21 @@ export function redactValue(value: unknown, depth = 0): unknown {
 }
 
 /** Wrap a logger so every call is redacted before it leaves the plugin. */
-export function createSafeLogger(base: LoggerLike): LoggerLike {
+export function createSafeLogger(
+  base: LoggerLike,
+  options: { readonly debug?: () => boolean } = {},
+): LoggerLike {
   const wrap = (method: keyof LoggerLike) => (fields: Record<string, unknown>, message: string) => {
     const redacted = redactValue(fields) as Record<string, unknown>
     base[method](redacted, redactString(message))
   }
+  const debugEnabled = options.debug ?? (() => true)
   return {
-    debug: wrap('debug'),
+    debug: (fields, message) => {
+      if (!debugEnabled()) return
+      const redacted = redactValue(fields) as Record<string, unknown>
+      base.debug(redacted, redactString(message))
+    },
     info: wrap('info'),
     warn: wrap('warn'),
     error: wrap('error'),

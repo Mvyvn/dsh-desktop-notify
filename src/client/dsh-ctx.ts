@@ -27,11 +27,53 @@ export interface UiWorkspaceLike {
   openSession(sessionId: string): void
 }
 
+/** Registration metadata for one client slot entry. */
+export interface SlotRegisterOptions {
+  readonly name: string
+  readonly id?: string
+  readonly key?: string
+  readonly order?: number
+  readonly label?: string | (() => string)
+  readonly locale?: string
+}
+
+/** The slice of the client slot service this plugin registers into. */
+export interface SlotsLike {
+  inject(key: string, callback: () => unknown): unknown
+  register(options: SlotRegisterOptions, component: unknown): unknown
+}
+
+/** One accepted settings snapshot. */
+export interface ConfigFormSnapshotLike {
+  readonly status: 'loading' | 'ready' | 'unavailable'
+  readonly value?: Readonly<Record<string, unknown>>
+  readonly revision?: number
+  readonly writable: boolean
+}
+
+/** The config form this plugin reads and writes. */
+export interface ConfigFormLike {
+  /** Stable identity when the shell exposes one. */
+  readonly namespace?: string
+  readonly id?: string
+  readonly name?: string
+  getSnapshot(): ConfigFormSnapshotLike
+  subscribe(listener: () => void): () => void
+  set(field: string, value: unknown): Promise<boolean>
+}
+
+/** The client settings service face. */
+export interface ConfigFormsLike {
+  get(id: string): ConfigFormLike
+}
+
 /** Client context surface. */
 export interface ClientContext {
   effect(execute: () => unknown, label?: string): () => void
   get(name: string): unknown
   on(event: 'internal/service', listener: (name: string) => void): () => void
+  readonly slots?: SlotsLike
+  readonly configForms?: ConfigFormsLike
 }
 
 /** Read a named service from `ctx.get` or the context property. */

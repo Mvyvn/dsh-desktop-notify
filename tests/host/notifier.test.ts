@@ -14,6 +14,7 @@ import type { SseHub } from '../../src/host/sse-channel.ts'
 import { createTokenService } from '../../src/host/token.ts'
 import type { Runtime } from '../../src/shared/contract.ts'
 import { makePageId } from '../../src/shared/ids.ts'
+import { normalizeKindSettings } from '../../src/shared/kinds.ts'
 
 const NOW = 1_767_225_600_000
 const ORIGIN = 'http://127.0.0.1:3080'
@@ -26,7 +27,13 @@ const logger: LoggerLike = {
   error: () => undefined,
 }
 
-const config: PluginConfig = { enabled: true, silence: 'session', native: true, debug: false }
+const config: PluginConfig = {
+  browser: true,
+  silence: 'session',
+  native: true,
+  debug: false,
+  kindSettings: normalizeKindSettings(undefined),
+}
 const intent: NotificationIntent = {
   kind: 'turn-end',
   target: { kind: 'session', sessionId: 'session-a' },
@@ -159,10 +166,43 @@ describe('createNotifier', () => {
     expect(test.metrics.snapshot().dropped).toBe(1)
   })
 
-  it('honors the master switch before choosing a lane', async () => {
-    const test = setup('web', { enabled: false })
+  it('honors a disabled notification kind before choosing a lane', async () => {
+    const test = setup('web', {
+      kindSettings: normalizeKindSettings([{ kind: 'turn-end', enabled: false }]),
+    })
+    attach(test.registry, 'session-b')
     const outcome = await test.notifier.notify(intent)
-    expect(outcome).toEqual({ lane: 'silent', delivered: false, reason: 'disabled' })
+    expect(outcome).toEqual({ lane: 'silent', delivered: false, reason: 'kind-disabled' })
+    expect(test.hub.send).not.toHaveBeenCalled()
+    expect(test.backend.show).not.toHaveBeenCalled()
+    expect(test.metrics.snapshot().dropped).toBe(0)
+  })
+
+  it('uses the kind silence even when the global default would silence', async () => {
+    const test = setup('web', {
+      silence: 'session',
+      kindSettings: normalizeKindSettings([{ kind: 'turn-end', silence: 'never' }]),
+    })
+    attach(test.registry, 'session-a')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'browser', delivered: true })
+    expect(test.hub.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the native lane when browser notifications are disabled', async () => {
+    const test = setup('web', { browser: false })
+    attach(test.registry, 'session-b')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: true })
+    expect(test.hub.send).not.toHaveBeenCalled()
+    expect(test.backend.show).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops when both browser and native channels are disabled', async () => {
+    const test = setup('web', { browser: false, native: false })
+    attach(test.registry, 'session-b')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'native-disabled' })
     expect(test.hub.send).not.toHaveBeenCalled()
     expect(test.backend.show).not.toHaveBeenCalled()
   })

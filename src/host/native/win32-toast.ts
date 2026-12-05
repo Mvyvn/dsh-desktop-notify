@@ -192,11 +192,15 @@ export function hasInvalidXmlCharacter(value: string): boolean {
 export interface ToastXmlInput {
   readonly title: string
   readonly body: string
-  /** Protocol launch value; always present because a click must reach the host. */
+  /**
+   * Browser landing URL; always present because a click must reach the host.
+   * A custom scheme is not used: Windows 11 unpackaged toasts do not deliver
+   * one on a real click.
+   */
   readonly launch: string
 }
 
-/** Build a `ToastGeneric` document with protocol activation. */
+/** Build a `ToastGeneric` document with a browser landing launch. */
 export function buildToastXml(input: ToastXmlInput): string {
   return (
     '<?xml version="1.0" encoding="utf-8"?>' +
@@ -209,40 +213,38 @@ export function buildToastXml(input: ToastXmlInput): string {
 }
 
 /**
- * Turn the host-issued activation URL into a toast launch value.
+ * Turn the host-issued activation URL into the toast's launch value.
  *
- * The port is the platform seam: the host issues an ordinary loopback
- * `POST /dnotify/activate` URL, and Windows wraps it in `dsh-notify:` so the
- * click reaches the registered handler instead of a browser. An already
- * wrapped URL is accepted for callers that build the Windows form themselves,
- * but its inner URL is held to the same loopback rules.
+ * Windows 11 does not deliver a custom scheme from an unpackaged toast to the
+ * registered protocol handler: a real click is a no-op even though
+ * `Start-Process dsh-notify:...` works. The toast therefore opens the default
+ * browser at the loopback `/click` landing page; the host decides whether to
+ * deliver to an attached page or redirect to the authenticated deep link.
+ * `/click` is GET, unlike the POST-only `/activate`.
  */
 export function toastLaunch(activationUrl: string): string | null {
   if (activationUrl.length === 0 || activationUrl.length > ACTIVATION_URL_MAX) return null
   if (hasInvalidXmlCharacter(activationUrl)) return null
-  const prefix = `${CLICK_SCHEME}:`
-  if (activationUrl.toLowerCase().startsWith(prefix)) {
-    return isLoopbackActivationUrl(activationUrl.slice(prefix.length)) ? activationUrl : null
-  }
-  return isLoopbackActivationUrl(activationUrl) ? `${prefix}${activationUrl}` : null
-}
-
-function isLoopbackActivationUrl(raw: string): boolean {
   let url: URL
   try {
-    url = new URL(raw)
+    url = new URL(activationUrl)
   } catch {
-    return false
+    return null
   }
+  if (!isLoopbackUrl(url, `${ROUTE_PREFIX}/activate`)) return null
+  url.pathname = `${ROUTE_PREFIX}/click`
+  return url.toString()
+}
+
+function isLoopbackUrl(url: URL, pathname: string): boolean {
   if (url.protocol !== 'http:') return false
   if (url.hostname !== '127.0.0.1') return false
   if (url.port === '') return false
   if (url.username !== '' || url.password !== '') return false
   if (url.hash !== '') return false
-  if (url.pathname !== `${ROUTE_PREFIX}/activate`) return false
-  // The forwarder rejects anything outside this raw query shape, including
-  // percent-encoded tokens; validate the same bytes here so a toast is never
-  // shown with a click that the handler would refuse.
+  if (url.pathname !== pathname) return false
+  // The click route accepts only the token; extra parameters would make the
+  // toast launch disagree with the host's parsed request.
   return /^\?t=[A-Za-z0-9._~-]{1,2048}$/.test(url.search)
 }
 

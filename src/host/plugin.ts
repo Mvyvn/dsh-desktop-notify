@@ -14,6 +14,9 @@ import { compose } from './composition.ts'
 import { parseConfig } from './config.ts'
 import { asHostContext } from './dsh.ts'
 
+/** Settings schema the Loader/plugin page reads. */
+export { Config } from './config.ts'
+
 /** Cordis function-plugin name. */
 export const name = 'dsh-desktop-notify'
 
@@ -40,7 +43,7 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
     ctx.logger.info(
       {
         version: PLUGIN_VERSION,
-        enabled: config.enabled,
+        browser: config.browser,
         silence: config.silence,
         native: config.native,
       },

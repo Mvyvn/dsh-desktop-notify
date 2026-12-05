@@ -76,6 +76,7 @@ export interface HostContext {
     listener: (baseUrl: string, entries: EntryUrl[]) => void,
   ): () => void
   on(event: 'session/event', listener: (session: unknown, event: unknown) => void): () => void
+  on(event: 'subagent/end', listener: (info: unknown) => void): () => void
   on(
     event: 'webserver/request',
     listener: (

@@ -12,7 +12,13 @@
  */
 
 import { ageMs, type DeliveryPage, pickDeliveryPage } from '../domain/page-selection.ts'
-import { LIMITS, type PageReport, type PageVisibility, type Runtime } from '../shared/contract.ts'
+import {
+  LIMITS,
+  type PagePermission,
+  type PageReport,
+  type PageVisibility,
+  type Runtime,
+} from '../shared/contract.ts'
 import { isPageId, type PageId } from '../shared/ids.ts'
 
 /** One page as the registry currently knows it. */
@@ -24,6 +30,8 @@ export interface PageState {
   readonly sessionId: string | null
   readonly path: string
   readonly runtime: Runtime
+  readonly permission: PagePermission
+  readonly browserReady: boolean
   readonly lastSeenMs: number
   readonly streams: number
 }
@@ -36,6 +44,8 @@ interface MutablePage {
   sessionId: string | null
   path: string
   runtime: Runtime
+  permission: PagePermission
+  browserReady: boolean
   lastSeenMs: number
   streams: number
 }
@@ -88,6 +98,8 @@ export class PageRegistry {
         sessionId: update.sessionId,
         path: update.path,
         runtime: update.runtime,
+        permission: update.permission ?? 'granted',
+        browserReady: update.browserReady ?? true,
         lastSeenMs: timestamp,
         streams: 0,
       })
@@ -102,6 +114,8 @@ export class PageRegistry {
     existing.sessionId = update.sessionId
     existing.path = update.path
     existing.runtime = update.runtime
+    existing.permission = update.permission ?? 'granted'
+    existing.browserReady = update.browserReady ?? true
     existing.lastSeenMs = timestamp
     return { accepted: true, inconsistent }
   }
@@ -123,6 +137,8 @@ export class PageRegistry {
       sessionId: null,
       path: '',
       runtime: 'web',
+      permission: 'unsupported',
+      browserReady: false,
       lastSeenMs: timestamp,
       streams: 1,
     })
@@ -157,6 +173,8 @@ export class PageRegistry {
       sessionId: page.sessionId,
       lastSeenMs: page.lastSeenMs,
       streams: page.streams,
+      permission: page.permission,
+      browserReady: page.browserReady,
     }))
   }
 

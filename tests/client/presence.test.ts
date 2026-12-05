@@ -52,6 +52,8 @@ function presenceFixture() {
     window: window as unknown as Window,
     location: { pathname: '/', search: '', hash: '' },
     getSessionId: () => 'session-a',
+    getPermission: () => 'granted',
+    getBrowserReady: () => true,
     send: (report, keepalive) => {
       sent.push({ report, keepalive })
     },
@@ -73,6 +75,8 @@ describe('createPresence', () => {
       visibility: 'visible',
       sessionId: 'session-a',
       runtime: 'web',
+      permission: 'granted',
+      browserReady: true,
     })
     expect(sent[1]?.report.seq).toBe(2)
     expect(sent[1]?.report.focused).toBe(false)
@@ -215,9 +219,11 @@ describe('presence report shape', () => {
     const { window, sent } = presenceFixture()
     window.emit('focus')
     expect(Object.keys(sent[0]?.report ?? {}).sort()).toEqual([
+      'browserReady',
       'focused',
       'pageId',
       'path',
+      'permission',
       'runtime',
       'seq',
       'sessionId',

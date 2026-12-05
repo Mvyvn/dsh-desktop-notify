@@ -7,4 +7,4 @@
  * list.
  */
 
-export { apply, inject, name } from './host/plugin.ts'
+export { apply, Config, inject, name } from './host/plugin.ts'

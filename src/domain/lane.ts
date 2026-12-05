@@ -26,6 +26,8 @@ export interface LaneInput {
   /** Session the notification belongs to. */
   readonly sessionId: string | null
   readonly mode: SilenceMode
+  /** Whether an attached page may receive a browser notification. */
+  readonly browser: boolean
   readonly pages: readonly DeliveryPage[]
   readonly now: number
 }
@@ -39,7 +41,7 @@ export function decideLane(input: LaneInput): Lane {
     now: input.now,
   })
   if (reason !== null) return { kind: 'silent', reason }
-  if (input.runtime === 'desktop') return { kind: 'native' }
+  if (input.runtime === 'desktop' || !input.browser) return { kind: 'native' }
   const page = pickDeliveryPage(input.pages, input.now)
   return page === undefined ? { kind: 'native' } : { kind: 'browser', pageId: page.pageId }
 }

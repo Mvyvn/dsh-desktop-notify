@@ -25,6 +25,7 @@ import type { PluginConfig } from './config.ts'
 import { currentRuntime } from './desktop.ts'
 import type { HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
+import { createFirefoxPrefManager } from './firefox-pref.ts'
 import { createLauncher } from './launcher.ts'
 import { ClickLedger, targetKindOfDetail } from './ledger.ts'
 import { createSafeLogger } from './logger.ts'
@@ -40,6 +41,7 @@ import { createAckHandler } from './routes/ack.ts'
 import { createActivateHandler } from './routes/activate.ts'
 import { createClickHandler } from './routes/click.ts'
 import { createEventsHandler } from './routes/events.ts'
+import { createFirefoxPrefHandler } from './routes/firefox-pref.ts'
 import { type RouteHandlers, registerRoutes } from './routes/index.ts'
 import { createPageReportHandler } from './routes/pages.ts'
 import { createStatusHandler } from './routes/status.ts'
@@ -115,7 +117,7 @@ function lazyTokenService(secret: Uint8Array, origin: () => string): TokenServic
 export async function compose(ctx: HostContext, config: PluginConfig): Promise<Composition> {
   const now = Date.now
   const startedAtMs = now()
-  const logger: LoggerLike = createSafeLogger(ctx.logger)
+  const logger: LoggerLike = createSafeLogger(ctx.logger, { debug: () => config.debug })
   const root = packageRootFrom(import.meta.url)
   const stateDir = join(resolveHome(ctx), 'state', 'dsh-desktop-notify')
   const ledger = new ClickLedger({ path: join(stateDir, 'clicks.jsonl') })
@@ -140,16 +142,17 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   const activator = createActivator({ registry, hub, entry, launcher, now, log: logger, runtime })
 
   const nativeActivation = createNativeActivation({ token, activator, log: logger })
-  const backend: NotificationBackend | null = config.native
-    ? selectBackend({
-        onActivate: (url) => {
-          void nativeActivation(url)
-        },
-        onError: (reason) => {
-          logger.warn({ reason }, 'native.error')
-        },
-      })
-    : null
+  // Select the backend even when `native` starts false: the setting is live, so
+  // enabling it later must not require a remount. The notifier still checks the
+  // current value before showing anything.
+  const backend: NotificationBackend | null = selectBackend({
+    onActivate: (url) => {
+      void nativeActivation(url)
+    },
+    onError: (reason) => {
+      logger.warn({ reason }, 'native.error')
+    },
+  })
   let nativeAvailable = false
   let nativeProbe: Promise<boolean> | undefined
   let nativeProbeFailedAt = 0
@@ -251,6 +254,9 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
 
   const handlers: RouteHandlers = {
     status: createStatusHandler(snapshot),
+    'firefox-pref': createFirefoxPrefHandler(createFirefoxPrefManager(), () =>
+      ctx.webServer.getOrigin(),
+    ),
     sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub),
     'pages-report': createPageReportHandler({ registry, limiter: reportLimiter, now, logger }),

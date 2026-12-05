@@ -10,10 +10,10 @@
  * is no evidence the user is reading that conversation.
  */
 
+import type { SilenceMode } from '../shared/kinds.ts'
 import { type DeliveryPage, isFresh } from './page-selection.ts'
 
-/** Configured silence mode. */
-export type SilenceMode = 'session' | 'tab' | 'never'
+export type { SilenceMode } from '../shared/kinds.ts'
 
 /** Why a notification was withheld. */
 export type SilenceReason = 'watching-session' | 'watching-tab'

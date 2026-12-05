@@ -133,17 +133,17 @@ describe('toast XML', () => {
     expect(escapeXml('<>&"\'')).toBe('&lt;&gt;&amp;&quot;&apos;')
   })
 
-  it('builds a ToastGeneric document with protocol activation and escaped text', () => {
+  it('builds a ToastGeneric document with a browser launch and escaped text', () => {
     const xml = buildToastXml({
       title: 'a & b <c> "d" \'e\'',
       body: '<script>alert(1)</script>',
-      launch: 'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=x&y=1',
+      launch: 'http://127.0.0.1:3080/dnotify/click?t=x&y=1',
     })
     expect(xml.startsWith('<?xml version="1.0" encoding="utf-8"?><toast')).toBe(true)
     expect(xml).toContain('activationType="protocol"')
     expect(xml).toContain('a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;')
     expect(xml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
-    expect(xml).toContain('launch="dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=x&amp;y=1"')
+    expect(xml).toContain('launch="http://127.0.0.1:3080/dnotify/click?t=x&amp;y=1"')
     expect(xml).not.toContain('<script>')
   })
 
@@ -159,15 +159,14 @@ describe('toast XML', () => {
 })
 
 describe('toast launch', () => {
-  it('wraps a loopback activation URL in the click protocol', () => {
+  it('maps a loopback activation URL to the browser click landing page', () => {
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBe(
-      'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b',
+      'http://127.0.0.1:3080/dnotify/click?t=ddn1.a.b',
     )
   })
 
-  it('keeps an already wrapped URL when its inner target is loopback', () => {
-    const wrapped = 'dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b'
-    expect(toastLaunch(wrapped)).toBe(wrapped)
+  it('refuses a custom-scheme launch instead of wrapping it', () => {
+    expect(toastLaunch('dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBeNull()
   })
 
   it('refuses anything that is not a loopback POST activation URL', () => {
@@ -185,7 +184,6 @@ describe('toast launch', () => {
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=x#frag')).toBeNull()
     expect(toastLaunch('http://user:pw@127.0.0.1:3080/dnotify/activate?t=x')).toBeNull()
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=bad\u0000token')).toBeNull()
-    expect(toastLaunch('dsh-notify:http://192.0.2.1:3080/dnotify/activate?t=x')).toBeNull()
   })
 
   it('refuses an oversized activation URL', () => {
@@ -380,7 +378,7 @@ describe('win32 toast backend', () => {
     expect(show?.stdin).toContain('a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;')
     expect(show?.stdin).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(show?.stdin).toContain(
-      'launch="dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.payload.signature"',
+      'launch="http://127.0.0.1:3080/dnotify/click?t=ddn1.payload.signature"',
     )
     expect(argumentAfter(show as ProcessRequest, '-Tag')).toBe('ddn:d_0123456789abcdef')
     await backend.dispose()
