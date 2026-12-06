@@ -169,6 +169,9 @@ describe('toast launch', () => {
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBe(
       'http://127.0.0.1:3080/dnotify/click?t=ddn1.a.b',
     )
+    expect(toastLaunch('http://127.0.0.1/dnotify/activate?t=ddn1.a.b')).toBe(
+      'http://127.0.0.1/dnotify/click?t=ddn1.a.b',
+    )
   })
 
   it('refuses a custom-scheme launch instead of wrapping it', () => {
@@ -185,7 +188,6 @@ describe('toast launch', () => {
     expect(toastLaunch('https://127.0.0.1:3080/dnotify/activate?t=x')).toBeNull()
     expect(toastLaunch('http://localhost:3080/dnotify/activate?t=x')).toBeNull()
     expect(toastLaunch('http://192.0.2.1:3080/dnotify/activate?t=x')).toBeNull()
-    expect(toastLaunch('http://127.0.0.1/dnotify/activate?t=x')).toBeNull()
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/click?t=x')).toBeNull()
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate')).toBeNull()
     expect(toastLaunch('http://127.0.0.1:3080/dnotify/activate?t=')).toBeNull()

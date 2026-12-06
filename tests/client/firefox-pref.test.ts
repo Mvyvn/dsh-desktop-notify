@@ -45,10 +45,13 @@ describe('Firefox preference client', () => {
   it('reads and writes through the host route', async () => {
     const snapshot = {
       available: true,
+      writable: true,
+      local: true,
       profile: 'default',
       configured: true,
       managed: false,
       value: false,
+      reason: null,
     }
     const fetchMock = vi.fn(async () => ({
       ok: true,
@@ -74,6 +77,24 @@ describe('Firefox preference client', () => {
       '/dnotify/firefox-pref',
       expect.objectContaining({ body: JSON.stringify({ action: 'set', restart: true }) }),
     )
+  })
+
+  it('accepts a readable snapshot from a symlinked user.js', async () => {
+    const snapshot = {
+      available: true,
+      writable: false,
+      local: true,
+      profile: 'default',
+      configured: true,
+      managed: false,
+      value: false,
+      reason: 'user-js-symlink',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => snapshot })),
+    )
+    expect(await readFirefoxPref()).toEqual(snapshot)
   })
 
   it('returns null on a failed route instead of throwing', async () => {

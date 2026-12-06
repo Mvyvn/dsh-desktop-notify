@@ -43,7 +43,9 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 
 ### Firefox 问题
 
-仅 Firefox on Windows 会显示「Firefox 兼容性设置」。「设置并重启」会把 `user_pref("alerts.useSystemBackend.windows.notificationserver.enabled", false)` 写入**默认 profile 的 `user.js`** 的标记块，再将 Firefox 关闭并用同一 profile 的 `-new-tab` 重新打开当前 DSH 页面；关闭失败或进程仍在时报告失败，由用户手动重启，不强杀。插件不修改其它偏好，也不接受客户端提供的路径。该设置只在 Windows 上提供，Linux 上的 Firefox 不读取这个偏好。该偏好只影响 Windows 的 Notification Server。在 Windows 上该值为 `true` 时，浏览器通知将被关闭并禁用。
+仅 Firefox on Windows、且浏览器与 DSH 宿主在同一台机器时显示「Firefox 兼容性设置」。「设置并重启」在默认 profile 的 `user.js` 写入 `alerts.useSystemBackend.windows.notificationserver.enabled=false` 的标记块并正常重启 Firefox；「撤回并重启」删除该标记块。关闭失败或进程仍在时需手动重启，插件不强杀。
+
+浏览器与 DSH 不在同一设备时不写入宿主文件，也不重启宿主 Firefox，需要在该浏览器所在机器手动设置。
 
 ## 给其它插件调用（对外 API）
 
@@ -53,6 +55,7 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 
 - 开发、测试与提交规则见 [CONTRIBUTING.md](docs/CONTRIBUTING.md)；
 - 分层与路由见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)；
+- 对外 API 见 [API.md](docs/API.md)；
 - 漏洞报告见 [SECURITY.md](docs/SECURITY.md)。
 
 ## 许可

@@ -32,13 +32,15 @@ export const inject = ['webServer']
 export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> {
   const ctx = asHostContext(rawCtx)
   const config = parseConfig(rawConfig)
+  let composition: Awaited<ReturnType<typeof compose>> | undefined
   try {
-    const composition = await compose(ctx, config)
+    composition = await compose(ctx, config)
+    const active = composition
     ctx.effect(() => {
       let withdraw: (() => void) | undefined
       if (typeof ctx.provide === 'function') {
         try {
-          const dispose = ctx.provide('desktopNotify', composition.api)
+          const dispose = ctx.provide('desktopNotify', active.api)
           if (typeof dispose === 'function') withdraw = dispose
           else ctx.logger.warn({}, 'api.service-no-disposer')
         } catch (error) {
@@ -50,9 +52,12 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
       } else {
         ctx.logger.warn({}, 'api.service-unavailable')
       }
-      return () => {
-        withdraw?.()
-        void composition.dispose()
+      return async () => {
+        try {
+          withdraw?.()
+        } finally {
+          await active.dispose()
+        }
       }
     }, 'dsh-desktop-notify: composition')
     ctx.logger.info(
@@ -64,7 +69,7 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
       },
       'plugin.started',
     )
-    const check = await composition.selfCheckReady()
+    const check = await active.selfCheckReady()
     ctx.logger.info(
       { ok: check.ok, failed: check.checks.filter((item) => !item.ok).map((item) => item.name) },
       'selfcheck.result',
@@ -76,6 +81,7 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
       )
     }
   } catch (error) {
+    await composition?.dispose().catch(() => undefined)
     ctx.logger.error(
       { version: PLUGIN_VERSION, error: error instanceof Error ? error.name : 'unknown' },
       'plugin.start-failed',

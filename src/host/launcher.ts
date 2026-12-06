@@ -62,8 +62,16 @@ export function isLaunchableUrl(raw: string): boolean {
   } catch {
     return false
   }
-  if (url.protocol === 'dsh:')
-    return url.hostname === 'open' && url.username === '' && url.password === ''
+  if (url.protocol === 'dsh:') {
+    return (
+      url.hostname === 'open' &&
+      (url.pathname === '' || url.pathname === '/') &&
+      url.search === '' &&
+      url.hash === '' &&
+      url.username === '' &&
+      url.password === ''
+    )
+  }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
   return url.hostname.length > 0 && url.username === '' && url.password === ''
 }

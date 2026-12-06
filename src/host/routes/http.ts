@@ -101,21 +101,49 @@ export function hasClientHeader(req: IncomingMessage): boolean {
  * Same-origin check for data routes.
  *
  * A missing `Origin` is accepted (same-origin GETs may omit it); a present but
- * different origin, or `Sec-Fetch-Site: cross-site`, is rejected.
+ * different origin, or `Sec-Fetch-Site: cross-site`, is rejected. The
+ * webserver's configured origin is accepted in addition to the request Host:
+ * a reverse proxy may rewrite Host while the browser still sends the public
+ * origin.
  */
-export function isSameOrigin(req: IncomingMessage): boolean {
+export function isSameOrigin(req: IncomingMessage, allowedOrigin?: string): boolean {
   if (headerValue(req, 'sec-fetch-site') === 'cross-site') return false
   const origin = headerValue(req, 'origin')
   if (origin === undefined || origin === '') return true
   const host = headerValue(req, 'host')
-  if (host === undefined || host === '') return false
-  return origin === `http://${host}` || origin === `https://${host}`
+  if (host !== undefined && host !== '') {
+    if (origin === `http://${host}` || origin === `https://${host}`) return true
+  }
+  if (allowedOrigin !== undefined) {
+    try {
+      if (origin === new URL(allowedOrigin).origin) return true
+    } catch {
+      // An unavailable webserver origin falls back to the Host comparison.
+    }
+  }
+  return false
 }
 
 /** Whether the body declares JSON as its media type. */
 export function isJsonContentType(req: IncomingMessage): boolean {
   const value = headerValue(req, 'content-type')
   return value !== undefined && value.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
+}
+
+/**
+ * Whether this request reached the host from the same machine.
+ *
+ * The Firefox profile and restart target live on the DSH host, so a browser
+ * connecting from another device must not edit them. A proxy header is treated
+ * as remote even when the proxy itself connects over loopback: the forwarded
+ * request did not necessarily originate here.
+ */
+export function isLoopbackRequest(req: IncomingMessage): boolean {
+  if (headerValue(req, 'x-forwarded-for') !== undefined) return false
+  const address = req.socket.remoteAddress
+  if (address === undefined) return false
+  if (address === '::1' || address === '127.0.0.1') return true
+  return address.startsWith('127.') || address.startsWith('::ffff:127.')
 }
 
 /** A body read outcome. */

@@ -23,6 +23,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - Observability: owner-only `/status`, startup self-check, redacted logging boundary, and a rotating click ledger.
 - Tooling: TypeScript 7.1-rc, Biome, vitest, fast-check, esbuild client bundle, and a dependency-direction guard.
 - Public API: a `desktopNotify` Cordis service for other plugins with `push`, `pushAlways`, `notify`, v2 four-state click targets, capability probing, a live API switch, and synchronous `queued` results.
+- Developer API documentation at `docs/API.md`: service lifecycle, typed payload, capability meanings, stable reason codes, click targets, v2 differences, and examples. README keeps only the entry point and a link.
 
 ### Changed
 
@@ -44,6 +45,10 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - A click delivers to any page with a live SSE stream; permission, Firefox readiness and the ten-minute report window only gate browser notification display, not session navigation.
 - Linux D-Bus resolves `XDG_RUNTIME_DIR/bus` and `/run/user/<uid>/bus` when `DBUS_SESSION_BUS_ADDRESS` is absent, reconnects on the next show after a bus drop, and accepts the localized action label.
 - The external API returns `internal` instead of throwing, bounds session lists, keeps `settings-plugins` out of the public page targets, and leaves a `none` target without a native click action.
+- External API results use stable reason codes (`silenced`, `duplicate`, `page-gone`, `unloaded`, and so on) instead of leaking notifier or backend text. A failed or silenced attempt no longer occupies the 1.5-second duplicate window, session ids beyond 16 are ignored, and a disposed plugin reports `unloaded` to holders of the old service.
+- Firefox profile discovery reads `profiles.ini` / `installs.ini`, accepts a profile without `prefs.js`, creates a missing `user.js`, and ignores an over-long list of install defaults. `revert` removes the managed block instead of writing `true`; a user preference after the block wins. The route rejects a remote or forwarded browser, caps its body at 4 KiB, rate-limits writes, and strips the DSH entry token from `reopenUrl`. Restart passes profile and URL as a Node argument array and parses the helper trailer even when PowerShell exits non-zero.
+- The authoritative `webserver/entry-url` capture replaces a provisional root-token request capture, and same-origin data routes accept the webserver's configured origin when a reverse proxy rewrites `Host`.
+- Windows Toast accepts a loopback activation URL without an explicit port, so a DSH instance on the default HTTP port can still use the `/click` landing page.
 - v2 profile keys `apiEnabled`, `ledPort`, `ledBaud` and `ledAttention` are accepted; `apiEnabled` maps to the API switch.
 - Firefox `user.js` is replaced atomically and is left untouched when it exceeds the read limit or cannot be read.
 - `/click` and `/activate` append a click ledger row with the entrance, result, target kind and page id.

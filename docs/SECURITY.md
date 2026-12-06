@@ -63,7 +63,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 - Windows 原生后端在首次原生投递时向当前用户 HKCU 写入 AUMID 与兼容用的 `dsh-notify:` 协议注册；Toast 点击实际打开回环 `/dnotify/click`，不依赖该协议。注册内容不含通知正文或令牌，失败时按原生投递失败处理。
 - DSH Desktop 页面使用 `dsh-app://app`；Service Worker 不可用，页面不能聚焦隐藏窗口。桌面端设计为由宿主通过 `dsh://open` 抬窗，有页面时再通过 SSE 投递目标；无页面时只抬窗，点击链尚未真机验证。
 - 插件不伪造 Windows 前台权，不使用 `SendInput`、`ALT` 或 `AttachThreadInput`。
-- Firefox 通知兼容性偏好只由 Firefox on Windows 触发；Linux Firefox 不读取这个 Windows 专用偏好，也不执行额外兼容判断。`user.js` 超过 1 MiB 或读取失败时拒绝写入并保留原文件，成功写入使用临时文件替换。
+- Firefox 通知兼容性偏好只由 Firefox on Windows 触发，并且只接受从宿主本机回环地址到达、没有 `X-Forwarded-For` 的请求；远程浏览器不写宿主 profile、不重启宿主 Firefox。宿主不是 Windows 时不扫描 Firefox profile。`user.js` 超过 1 MiB、是符号链接或读取失败时拒绝写入并保留原文件；符号链接的目标仍会被读取用于显示当前值，成功写入使用临时文件原子替换。
 - 不引入浏览器扩展；没有扩展时，原生通知点击无法选中已有后台标签，这是平台边界。
 
 ## 不在范围

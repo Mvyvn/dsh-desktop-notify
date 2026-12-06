@@ -10,12 +10,28 @@
  * only asks for a status or a set/revert action. The file is never parsed as
  * anything but text, only the managed block is touched, and a client-provided
  * path is never accepted.
+ *
+ * The preference only exists on Windows. The manager also refuses a remote
+ * request: writing the host's profile cannot affect the Firefox instance that
+ * displays a page on another machine.
  */
 
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
-import type { FirefoxPrefSnapshot } from '../shared/contract.ts'
+import type { FirefoxPrefReason, FirefoxPrefSnapshot } from '../shared/contract.ts'
 
 /** Firefox's Windows notification-server preference. */
 export const FIREFOX_NOTIFICATION_PREF =
@@ -25,19 +41,32 @@ const BLOCK_START = '// >>> dsh-desktop-notify firefox pref >>>'
 const BLOCK_END = '// <<< dsh-desktop-notify firefox pref <<<'
 const MAX_USER_JS_BYTES = 1024 * 1024
 const MAX_PREFS_JS_BYTES = 8 * 1024 * 1024
+const MAX_INI_BYTES = 1024 * 1024
+
+/** A safe write failure the route can report without exposing file contents. */
+export type FirefoxPrefError =
+  | 'user-js-too-large'
+  | 'user-js-unreadable'
+  | 'user-js-symlink'
+  | 'user-js-write-failed'
 
 /** The host-side manager the route uses. */
 export interface FirefoxPrefManager {
-  status(): FirefoxPrefSnapshot
-  apply(action: 'set' | 'revert'): FirefoxApplyResult
+  status(options?: FirefoxPrefStatusOptions): FirefoxPrefSnapshot
+  apply(action: 'set' | 'revert', options?: FirefoxPrefStatusOptions): FirefoxApplyResult
+}
+
+/** Whether the current request originates on the DSH host itself. */
+export interface FirefoxPrefStatusOptions {
+  readonly local?: boolean
 }
 
 /** One applied write plus the profile path the route may restart. */
 export interface FirefoxApplyResult {
   readonly snapshot: FirefoxPrefSnapshot
   readonly profilePath: string | null
-  /** Set when the existing user.js could not be read safely and was left alone. */
-  readonly error?: 'user-js-too-large' | 'user-js-unreadable'
+  /** Set when the existing user.js could not be read or replaced safely. */
+  readonly error?: FirefoxPrefError
 }
 
 /** Construction seam for tests and non-default homes. */
@@ -62,18 +91,13 @@ interface IniSection {
   readonly values: Readonly<Record<string, string>>
 }
 
-function rootFor(platform: NodeJS.Platform, home: string, env: NodeJS.ProcessEnv): string | null {
-  if (platform === 'win32') {
-    const appData = env.APPDATA
-    return join(
-      appData === undefined || appData.length === 0 ? join(home, 'AppData', 'Roaming') : appData,
-      'Mozilla',
-      'Firefox',
-    )
-  }
-  if (platform === 'linux') return join(home, '.mozilla', 'firefox')
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'Firefox')
-  return null
+function rootFor(home: string, env: NodeJS.ProcessEnv): string {
+  const appData = env.APPDATA
+  const base =
+    appData === undefined || appData.trim().length === 0
+      ? join(home, 'AppData', 'Roaming')
+      : appData
+  return join(base, 'Mozilla', 'Firefox')
 }
 
 function parseIni(text: string): IniSection[] {
@@ -101,24 +125,32 @@ function insideRoot(root: string, path: string): boolean {
   return absolute === base || absolute.startsWith(`${base}${sep}`)
 }
 
-function profilesOf(root: string): Profile[] {
-  const profilesIni = join(root, 'profiles.ini')
-  if (!existsSync(profilesIni)) return []
-  let sections: IniSection[]
+function isDirectory(path: string): boolean {
   try {
-    sections = parseIni(readFileSync(profilesIni, 'utf8'))
+    return statSync(path).isDirectory()
   } catch {
-    return []
+    return false
   }
-  let installDefault: string | null = null
-  try {
-    const installs = parseIni(readFileSync(join(root, 'installs.ini'), 'utf8'))
-    for (const section of installs) {
-      const value = section.values.Default
-      if (value !== undefined && value.length > 0) installDefault = value
-    }
-  } catch {
-    // installs.ini is optional.
+}
+
+function profilesOf(root: string): Profile[] {
+  const profilesText = readTextFile(join(root, 'profiles.ini'), MAX_INI_BYTES)
+  if (!profilesText.ok) return []
+  const sections = parseIni(profilesText.text)
+  let installDefaults: Set<string>
+  const installsText = readTextFile(join(root, 'installs.ini'), MAX_INI_BYTES)
+  if (installsText.ok) {
+    const installs = parseIni(installsText.text)
+    installDefaults = new Set(
+      installs
+        .map((section) => section.values.Default)
+        .filter((value): value is string => value !== undefined && value.length > 0)
+        .map((value) => resolve(root, value))
+        .filter((value) => insideRoot(root, value)),
+    )
+  } else {
+    // installs.ini is optional; older Firefox versions only have profiles.ini.
+    installDefaults = new Set()
   }
 
   const profiles: Profile[] = []
@@ -128,22 +160,22 @@ function profilesOf(root: string): Profile[] {
     if (rawPath === undefined || rawPath.length === 0) continue
     const path = resolve(root, rawPath)
     if (!insideRoot(root, path)) continue
-    if (!existsSync(join(path, 'prefs.js'))) continue
+    // A profile created by a recent Firefox may not have prefs.js until its
+    // first run. The directory is the required fact; prefs.js is optional.
+    if (!isDirectory(path)) continue
     let prefsMtime = 0
     try {
       prefsMtime = statSync(join(path, 'prefs.js')).mtimeMs
     } catch {
-      // A profile whose prefs cannot be read is still a candidate.
+      // A profile without prefs.js is still a valid write target.
     }
     const name = section.values.Name ?? basename(path)
+    const resolved = resolve(path)
     profiles.push({
       name,
       path,
       default: section.values.Default === '1',
-      installDefault:
-        installDefault !== null &&
-        insideRoot(root, resolve(root, installDefault)) &&
-        resolve(path) === resolve(root, installDefault),
+      installDefault: installDefaults.has(resolved),
       prefsMtime,
     })
   }
@@ -154,13 +186,60 @@ function profilesOf(root: string): Profile[] {
   })
 }
 
-function readSmall(path: string, maxBytes: number): string | null {
+type TextRead =
+  | { readonly ok: true; readonly text: string; readonly symlink: boolean }
+  | { readonly ok: false; readonly error: 'missing' | 'too-large' | 'unreadable' }
+
+/**
+ * Read a UTF-8 text file without a path race.
+ *
+ * A final symlink is resolved once and reported to the caller; the bytes come
+ * from the descriptor checked by `fstat`, not from a path that can change
+ * between the check and the read. `O_NOFOLLOW` covers POSIX; comparing the
+ * pre-open and descriptor identity covers the same race where the flag is
+ * unavailable (Windows).
+ */
+function readTextFile(path: string, maxBytes: number): TextRead {
+  let before: ReturnType<typeof lstatSync>
   try {
-    if (statSync(path).size > maxBytes) return null
-    return readFileSync(path, 'utf8')
-  } catch {
-    return null
+    before = lstatSync(path)
+  } catch (error) {
+    return {
+      ok: false,
+      error: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable',
+    }
   }
+  const symlink = before.isSymbolicLink()
+  let target: string
+  try {
+    target = symlink ? realpathSync(path) : path
+  } catch {
+    return { ok: false, error: 'unreadable' }
+  }
+  let fd: number
+  try {
+    fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  } catch {
+    return { ok: false, error: 'unreadable' }
+  }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return { ok: false, error: 'unreadable' }
+    if (!symlink && (stat.dev !== before.dev || stat.ino !== before.ino)) {
+      return { ok: false, error: 'unreadable' }
+    }
+    if (stat.size > maxBytes) return { ok: false, error: 'too-large' }
+    return { ok: true, text: readFileSync(fd, 'utf8'), symlink }
+  } catch {
+    return { ok: false, error: 'unreadable' }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function readSmall(path: string, maxBytes: number): string | null {
+  const result = readTextFile(path, maxBytes)
+  return result.ok ? result.text : null
 }
 
 function prefPattern(): RegExp {
@@ -187,59 +266,114 @@ function blockPattern(): RegExp {
   )
 }
 
-function managedValue(text: string): boolean | null {
-  const match = blockPattern().exec(text)
-  if (match === null) return null
-  return readPref(match[0])
+/**
+ * Effective preference value in `user.js`.
+ *
+ * Firefox applies `user_pref` lines in file order, so a preference set after
+ * our managed block wins. `managed` reports whether the block exists, not
+ * whether its value is effective.
+ */
+function effectiveUserPref(text: string): { value: boolean | null; managed: boolean } {
+  const block = blockPattern().exec(text)
+  let lastValue: boolean | null = null
+  let lastIndex = -1
+  for (const match of text.matchAll(prefPattern())) {
+    lastValue = match[1] === 'true'
+    lastIndex = match.index ?? -1
+  }
+  if (block === null) return { value: lastValue, managed: false }
+  const blockEnd = (block.index ?? 0) + block[0].length
+  if (lastIndex > blockEnd) return { value: lastValue, managed: true }
+  return { value: readPref(block[0]), managed: true }
 }
 
 type UserJsRead =
-  | { readonly ok: true; readonly text: string }
-  | { readonly ok: false; readonly error: 'user-js-too-large' | 'user-js-unreadable' }
+  | { readonly ok: true; readonly text: string; readonly symlink: boolean }
+  | { readonly ok: false; readonly error: FirefoxPrefError }
 
 function readUserJs(path: string): UserJsRead {
-  try {
-    if (statSync(path).size > MAX_USER_JS_BYTES) {
-      return { ok: false, error: 'user-js-too-large' }
-    }
-    return { ok: true, text: readFileSync(path, 'utf8') }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, text: '' }
-    return { ok: false, error: 'user-js-unreadable' }
+  const result = readTextFile(path, MAX_USER_JS_BYTES)
+  if (result.ok) return result
+  if (result.error === 'missing') return { ok: true, text: '', symlink: false }
+  return {
+    ok: false,
+    error: result.error === 'too-large' ? 'user-js-too-large' : 'user-js-unreadable',
   }
 }
 
-function writeBlock(
-  path: string,
-  value: boolean,
-): 'user-js-too-large' | 'user-js-unreadable' | null {
+let temporaryCounter = 0
+
+function replaceAtomically(path: string, text: string): FirefoxPrefError | null {
+  temporaryCounter += 1
+  const temporary = `${path}.ddn-${String(process.pid)}-${String(temporaryCounter)}.tmp`
+  try {
+    writeFileSync(temporary, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    renameSync(temporary, path)
+    return null
+  } catch {
+    try {
+      rmSync(temporary, { force: true })
+    } catch {
+      // The original user.js is untouched; a stale temp file is the only cost.
+    }
+    return 'user-js-write-failed'
+  }
+}
+
+function writeBlock(path: string, value: boolean): FirefoxPrefError | null {
   const current = readUserJs(path)
   if (!current.ok) return current.error
-  const block = `${BLOCK_START}\nuser_pref("${FIREFOX_NOTIFICATION_PREF}", ${value ? 'true' : 'false'});\n${BLOCK_END}`
+  // Reading a symlinked user.js is safe; replacing the link is not. The
+  // status still reports its value, but a write would silently break the link.
+  if (current.symlink) return 'user-js-symlink'
   const pattern = blockPattern()
-  const next = pattern.test(current.text)
-    ? current.text.replace(pattern, `\n${block}\n`)
-    : `${current.text.replace(/\s*$/, '')}\n\n${block}\n`
-  const temporary = `${path}.ddn-${String(process.pid)}.tmp`
-  writeFileSync(temporary, next, 'utf8')
-  renameSync(temporary, path)
-  return null
+  const present = pattern.test(current.text)
+  const block = `${BLOCK_START}\nuser_pref("${FIREFOX_NOTIFICATION_PREF}", ${value ? 'true' : 'false'});\n${BLOCK_END}`
+  if (present) return replaceAtomically(path, current.text.replace(pattern, `\n${block}\n`))
+  return replaceAtomically(path, `${current.text.replace(/\s*$/, '')}\n\n${block}\n`)
 }
 
-function snapshotOf(profile: Profile | undefined): FirefoxPrefSnapshot {
-  if (profile === undefined) {
-    return { available: false, profile: null, configured: false, managed: false, value: null }
+function snapshotOf(
+  profile: Profile | undefined,
+  supported: boolean,
+  local: boolean,
+): FirefoxPrefSnapshot {
+  const base = {
+    available: profile !== undefined,
+    writable: false,
+    local,
+    profile: profile?.name ?? null,
+    configured: false,
+    managed: false,
+    value: null as boolean | null,
+    reason: null as FirefoxPrefReason | null,
   }
-  const user = readSmall(join(profile.path, 'user.js'), MAX_USER_JS_BYTES)
+  if (!supported) return { ...base, available: false, reason: 'not-windows' }
+  if (!local) return { ...base, reason: 'remote' }
+  if (profile === undefined) return { ...base, available: false, reason: 'no-profile' }
+
+  const user = readUserJs(join(profile.path, 'user.js'))
   const prefs = readSmall(join(profile.path, 'prefs.js'), MAX_PREFS_JS_BYTES)
-  const ours = user === null ? null : managedValue(user)
-  const value = ours ?? readPref(user) ?? readPref(prefs)
+  if (!user.ok) {
+    const value = readPref(prefs)
+    return {
+      ...base,
+      available: true,
+      configured: value === false,
+      value,
+      reason: 'user-js-unreadable',
+    }
+  }
+  const effective = effectiveUserPref(user.text)
+  const value = effective.value ?? readPref(prefs)
   return {
+    ...base,
     available: true,
-    profile: profile.name,
+    writable: !user.symlink,
     configured: value === false,
-    managed: ours !== null,
+    managed: effective.managed,
     value,
+    reason: user.symlink ? 'user-js-symlink' : null,
   }
 }
 
@@ -248,22 +382,26 @@ export function createFirefoxPrefManager(options: FirefoxPrefOptions = {}): Fire
   const platform = options.platform ?? process.platform
   const home = options.home ?? homedir()
   const env = options.env ?? process.env
-  const root = options.root ?? rootFor(platform, home, env)
-  const profiles = (): Profile[] => (root === null ? [] : profilesOf(root))
+  const supported = platform === 'win32'
+  const root = options.root ?? (supported ? rootFor(home, env) : null)
+  const profiles = (): Profile[] => (root === null || !supported ? [] : profilesOf(root))
 
   return {
-    status() {
-      return snapshotOf(profiles()[0])
+    status(statusOptions = {}) {
+      const local = statusOptions.local ?? true
+      return snapshotOf(profiles()[0], supported, local)
     },
-    apply(action) {
+    apply(action, statusOptions = {}) {
+      const local = statusOptions.local ?? true
       const profile = profiles()[0]
-      if (profile === undefined) {
-        return { snapshot: snapshotOf(undefined), profilePath: null }
+      const snapshot = snapshotOf(profile, supported, local)
+      if (!supported || !local || profile === undefined) {
+        return { snapshot, profilePath: null }
       }
-      const error = writeBlock(join(profile.path, 'user.js'), action !== 'set')
+      const error = writeBlock(join(profile.path, 'user.js'), action === 'set' ? false : true)
       return {
-        snapshot: snapshotOf(profile),
-        profilePath: profile.path,
+        snapshot: snapshotOf(profile, supported, local),
+        profilePath: error === null ? profile.path : null,
         ...(error === null ? {} : { error }),
       }
     },

@@ -242,7 +242,7 @@ export function toastLaunch(activationUrl: string): string | null {
 function isLoopbackUrl(url: URL, pathname: string): boolean {
   if (url.protocol !== 'http:') return false
   if (url.hostname !== '127.0.0.1') return false
-  if (url.port === '') return false
+  // Any loopback port is valid; an empty port is the default HTTP port.
   if (url.username !== '' || url.password !== '') return false
   if (url.hash !== '') return false
   if (url.pathname !== pathname) return false
