@@ -17,7 +17,7 @@ if (!desktopNotify) return
 export const inject = ['desktopNotify']
 ```
 
-服务随插件卸载撤回。服务对象在插件页「对外 API」关闭后仍然可读，但所有推送都会被拒绝。该服务不新增 HTTP 路由，也不接受网络调用；跨进程调用不属于本契约。
+服务随插件卸载撤回。仍持有旧服务引用的调用方会收到 `unloaded`。服务对象在插件页「对外 API」关闭后仍然可读，但所有推送都会被拒绝。该服务不新增 HTTP 路由，也不接受网络调用；跨进程调用不属于本契约。
 
 ## 版本与能力
 
@@ -62,11 +62,11 @@ if (desktopNotify.capabilities.includes('click.session')) {
 
 ### `push(item): boolean`
 
-走聚焦门控，返回是否已接受投递。以下情况返回 `false`：载荷无效、API 开关关闭、命中 1.5 秒去重窗口、被静默、没有可用通道。
+走聚焦门控，返回是否已接受投递。以下情况返回 `false`：载荷无效、API 开关关闭、命中 1.5 秒去重窗口、被静默、通道被关闭或缺少原生后端。
 
 ### `pushAlways(item): boolean`
 
-跳过聚焦门控和 1.5 秒去重，仍受 API 开关、浏览器/原生通道开关与后端可用性约束。它不写入去重窗口，因此不会让后续 `push` 误判为重复。
+跳过聚焦门控和 1.5 秒去重，仍受 API 开关与浏览器/原生通道配置约束。原生后端的探测或显示失败发生在入队之后，只记录日志与计数。它不写入去重窗口，因此不会让后续 `push` 误判为重复。
 
 ### `notify(item): NotifyApiOutcome`
 
@@ -167,4 +167,4 @@ desktopNotify.pushAlways({
 - 适配器只做载荷归一、API 开关、去重与 `notifier.enqueue` 调用；lane、静默、原生可用性与点击目标由既有模块决定。
 - 服务不新增 HTTP 路由、不重试、不跨 lane 补发。一次调用最多产生一个投递尝试。
 - 所有集合有上限；`notify` 捕获归一与 notifier 异常，返回 `internal` 而不是把异常抛给其它插件。
-- 类型定义从包入口导出：`NotifyApi`、`NotifyApiItem`、`NotifyApiOutcome`、`NotifyApiReason`、`NotifyClick`、`NotifyUrgency`、`NOTIFY_API_VERSION`、`NOTIFY_API_CAPABILITIES`。
+- 类型定义从包入口导出：`NotifyApi`、`NotifyApiItem`、`NotifyApiOutcome`、`NotifyApiReason`、`NotifyClick`、`NotifySessionRef`、`NotifyUrgency`、`NOTIFY_API_VERSION`、`NOTIFY_API_CAPABILITIES`。
