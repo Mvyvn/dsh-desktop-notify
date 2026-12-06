@@ -31,9 +31,10 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 在 DSH 插件页中添加插件：
 
 - **GitHub**：`https://github.com/Mvyvn/dsh-desktop-notify`
-- **npm**：`@mvyvn/dsh-desktop-notify`（发布后可用）
 
-或使用 dsh-market 安装。GitHub 源安装会请求执行自动化构建脚本，拒绝时安装失败。
+或使用dsh-market安装，
+
+安装会执行本仓库的 `prepare`，pnpm 默认拦截构建脚本可能导致安装失败，须允许执行自动化构建脚本。
 
 ## 配置和诊断
 
@@ -43,7 +44,7 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 
 ### Firefox 问题
 
-仅 Firefox on Windows、且浏览器与 DSH 宿主在同一台机器时显示「Firefox 兼容性设置」。「设置并重启」在默认 profile 的 `user.js` 写入 `alerts.useSystemBackend.windows.notificationserver.enabled=false` 的标记块并正常重启 Firefox；「撤回并重启」删除该标记块。关闭失败或进程仍在时需手动重启，插件不强杀。
+仅 Firefox on Windows 显示「Firefox 兼容性设置」；只有浏览器与 DSH 宿主在同一台机器时可写入。「设置并重启」在默认 profile 的 `user.js` 写入 `alerts.useSystemBackend.windows.notificationserver.enabled=false` 的标记块并正常重启 Firefox；「撤回并重启」把标记块写回 `true`。关闭失败或进程仍在时需手动重启，插件不强杀。
 
 浏览器与 DSH 不在同一设备时不写入宿主文件，也不重启宿主 Firefox，需要在该浏览器所在机器手动设置。
 
