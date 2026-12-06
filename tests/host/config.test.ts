@@ -114,6 +114,17 @@ describe('live plugin config', () => {
     })
   })
 
+  it('keeps the startup brief at never silence regardless of a stored row', () => {
+    const config = parseConfig({
+      types: [{ kind: 'startup', enabled: true, silence: 'session' }],
+    })
+    expect(kindSettingOf(config.kindSettings, 'startup')).toEqual({
+      kind: 'startup',
+      enabled: true,
+      silence: 'never',
+    })
+  })
+
   it('rejects a malformed types row instead of hiding the typo', () => {
     expect(() => parseConfig({ types: [{ kind: 'turn-end', enabled: 'yes' }] })).toThrow(
       /invalid config: types/,

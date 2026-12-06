@@ -18,7 +18,9 @@ export type SilenceMode = (typeof SILENCE_MODES)[number]
 
 /** Every event that can produce a notification. */
 export const NOTIFICATION_KINDS = [
+  'startup',
   'turn-end',
+  'terminal',
   'approval-asked',
   'job-settled',
   'team-task',
@@ -46,8 +48,13 @@ export interface KindSetting {
 export const DEFAULT_KIND_SETTINGS: readonly KindSetting[] = NOTIFICATION_KINDS.map((kind) => ({
   kind,
   enabled: true,
-  silence: 'session',
+  silence: kind === 'startup' ? 'never' : 'session',
 }))
+
+/** Kinds whose silence policy is fixed: they have no session/tab to watch. */
+export function isFixedNeverSilence(kind: NotificationKind): boolean {
+  return kind === 'startup'
+}
 
 /** Whether a string names a kind this version can deliver. */
 export function isNotificationKind(value: unknown): value is NotificationKind {
@@ -69,6 +76,7 @@ const LEGACY_KIND_ALIASES: Readonly<Record<string, NotificationKind>> = {
   schedule: 'schedule',
   team: 'team-task',
   compaction: 'compaction-end',
+  startup: 'startup',
 }
 
 /**
@@ -86,7 +94,11 @@ export function normalizeKindSettings(
 ): readonly KindSetting[] {
   const byKind = new Map<NotificationKind, KindSetting>()
   for (const kind of NOTIFICATION_KINDS) {
-    byKind.set(kind, { kind, enabled: true, silence: fallbackSilence })
+    byKind.set(kind, {
+      kind,
+      enabled: true,
+      silence: isFixedNeverSilence(kind) ? 'never' : fallbackSilence,
+    })
   }
   if (!Array.isArray(raw)) return [...byKind.values()]
 
@@ -94,7 +106,11 @@ export function normalizeKindSettings(
     byKind.set(kind, {
       kind,
       enabled: typeof record.enabled === 'boolean' ? record.enabled : true,
-      silence: isSilenceMode(record.silence) ? record.silence : fallbackSilence,
+      silence: isFixedNeverSilence(kind)
+        ? 'never'
+        : isSilenceMode(record.silence)
+          ? record.silence
+          : fallbackSilence,
     })
   }
 
@@ -120,7 +136,12 @@ export function kindSettingOf(
   fallbackSilence: SilenceMode = 'session',
 ): KindSetting {
   for (const row of settings) {
+    if (row.kind === kind && isFixedNeverSilence(kind)) return { ...row, silence: 'never' }
     if (row.kind === kind) return row
   }
-  return { kind, enabled: true, silence: fallbackSilence }
+  return {
+    kind,
+    enabled: true,
+    silence: isFixedNeverSilence(kind) ? 'never' : fallbackSilence,
+  }
 }

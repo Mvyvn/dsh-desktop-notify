@@ -232,6 +232,15 @@ describe('settings form rendering', () => {
     expect(browserSwitch).toHaveLength(1)
     expect(masterSwitch).toHaveLength(0)
 
+    const startupSilence = collect(
+      tree,
+      (element) => element.props['data-ddn-setting'] === 'types.startup.silence',
+    )
+    expect(startupSilence).toHaveLength(1)
+    expect(startupSilence[0]?.props.disabled).toBe(true)
+    const kindLabels = collect(tree, (element) => element.props.className === 'ddn-kind__label')
+    expect(kindLabels[0]?.children).toEqual(['插件启动简报'])
+
     const switches = collect(
       tree,
       (element) => element.props['data-ddn-setting'] === 'types.job-settled.enabled',

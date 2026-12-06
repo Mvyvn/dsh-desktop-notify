@@ -239,6 +239,65 @@ describe('intentFromSubagentEnd', () => {
   })
 })
 
+describe('persistent terminals', () => {
+  it('notifies terminal start and close from tool events', async () => {
+    const listeners: ((first: unknown, second?: unknown) => void)[] = []
+    const ctx: SessionSource = {
+      get: (name) => facts.get(name),
+      on: (_event, listener) => {
+        listeners.push(listener)
+        return () => undefined
+      },
+      effect: (execute) => {
+        execute()
+        return () => undefined
+      },
+    }
+    const notify = vi.fn(async () => ({ lane: 'browser' as const, delivered: true }))
+    startSessions(ctx, { notify } as unknown as Notifier, logger)
+    const send = (eventValue: Record<string, unknown>): void => {
+      listeners[0]?.(session, eventValue)
+    }
+    send({
+      type: 'tool/call',
+      data: { callId: 'c1', name: 'terminal_open', arguments: '{"type":"shell","name":"main"}' },
+    })
+    send({
+      type: 'tool/result',
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c1' },
+          content: [{ type: 'text', text: 'started terminal session pty-1 (main) [type: shell]' }],
+        },
+      },
+    })
+    send({
+      type: 'tool/call',
+      data: { callId: 'c2', name: 'terminal_close', arguments: '{"sessionId":"pty-1"}' },
+    })
+    send({
+      type: 'tool/result',
+      data: {
+        message: {
+          source: { kind: 'tool', callId: 'c2' },
+          content: [{ type: 'text', text: 'closed terminal session pty-1' }],
+        },
+      },
+    })
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2))
+    expect(notify.mock.calls[0]?.[0]).toMatchObject({
+      kind: 'terminal',
+      title: '🖥️ DSH 持久终端已启动',
+      body: 'demo-project/修复登录:main已启动',
+    })
+    expect(notify.mock.calls[1]?.[0]).toMatchObject({
+      kind: 'terminal',
+      title: '🖥️ DSH 持久终端已终止',
+      body: 'demo-project/修复登录:main已终止（已关闭）',
+    })
+  })
+})
+
 describe('startSessions', () => {
   it('subscribes once and forwards notifying events to the notifier', async () => {
     const listeners: ((first: unknown, second?: unknown) => void)[] = []

@@ -36,6 +36,8 @@ export interface NotificationEvent {
   readonly detail: string | null
   /** Selects a title row when one kind has several outcomes. */
   readonly variant?: NotificationVariant
+  /** Overrides the session target, e.g. the startup brief opens the Plugins page. */
+  readonly target?: ClickTarget
 }
 
 /** The bounded notification a channel receives. */
@@ -54,10 +56,22 @@ interface Template {
 }
 
 const TEMPLATES: Record<NotificationKind, Template> = {
+  startup: {
+    defaultTitle: '🚀 DSH 插件启动简报',
+    fallback: '插件启动简报',
+  },
   'turn-end': {
     defaultTitle: '✅ DSH 任务完成',
     titles: { success: '✅ DSH 任务完成', failure: '⛔ DSH 会话终止' },
     fallback: '任务已完成',
+  },
+  terminal: {
+    defaultTitle: '🖥️ DSH 持久终端已终止',
+    titles: {
+      success: '🖥️ DSH 持久终端已启动',
+      failure: '🖥️ DSH 持久终端已终止',
+    },
+    fallback: '持久终端状态已变化',
   },
   'approval-asked': {
     defaultTitle: '⏳ DSH 等待你的确认',
@@ -139,7 +153,8 @@ export function buildNotification(event: NotificationEvent): NotificationIntent 
   const prefix = locationPrefix(event.workspace ?? null, event.sessionTitle)
   const body = prefix.length === 0 ? message : `${prefix}:${message}`
   const target: ClickTarget =
-    event.sessionId === null ? { kind: 'none' } : { kind: 'session', sessionId: event.sessionId }
+    event.target ??
+    (event.sessionId === null ? { kind: 'none' } : { kind: 'session', sessionId: event.sessionId })
   return {
     kind: event.kind,
     target,

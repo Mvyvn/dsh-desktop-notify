@@ -275,6 +275,52 @@ export function scheduleText(data: Record<string, unknown>): string {
 }
 
 /** `subName` plus v2's terminal-reason wording. */
+function toolResultText(data: Record<string, unknown>): string | null {
+  const message = isRecord(data.message) ? data.message : {}
+  const content = message.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return null
+  const parts: string[] = []
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') continue
+    parts.push(block.text)
+  }
+  return parts.length === 0 ? null : parts.join('\n')
+}
+
+/** Parsed facts of a successful `terminal_open`. */
+export interface TerminalOpenFacts {
+  readonly sessionId: string
+  readonly name: string | null
+  readonly type: string | null
+}
+
+/** Parse the model-facing `started terminal session ...` result. */
+export function parseTerminalOpen(text: string): TerminalOpenFacts | null {
+  const match = /started terminal session ([^\s(]+)(?: \(([^)]*)\))?(?: \[type: ([^\]]+)\])?/.exec(
+    text,
+  )
+  if (match === null) return null
+  const sessionId = match[1]
+  if (sessionId === undefined) return null
+  return { sessionId, name: match[2] ?? null, type: match[3] ?? null }
+}
+
+/** Parsed facts of a `terminal_close` result. */
+export function parseTerminalClose(text: string): { sessionId: string | null; reason: string } {
+  const already = /terminal session ([^\s]+) was already closing/.exec(text)
+  if (already !== null) return { sessionId: already[1] ?? null, reason: '已在关闭' }
+  const closed = /closed terminal session ([^\s]+)/.exec(text)
+  if (closed !== null) return { sessionId: closed[1] ?? null, reason: '已关闭' }
+  return { sessionId: null, reason: '已终止' }
+}
+
+/** Body detail for a terminal start/stop. */
+export function terminalText(label: string, started: boolean, reason?: string): string {
+  return started ? `${label}已启动` : `${label}已终止（${reason ?? '已终止'}）`
+}
+
+/** `subName` plus v2's terminal-reason wording. */
 export function subagentText(subName: string, stopReason: string | null): string {
   const raw = stopReason === null ? '' : stopReason.trim().toLowerCase()
   switch (raw) {
@@ -492,10 +538,98 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
       )
     })
   }
+
+  interface TerminalCall {
+    readonly kind: 'open' | 'close'
+    readonly name?: string
+    readonly type?: string
+    readonly sessionId?: string
+  }
+  const terminalCalls = new Map<string, TerminalCall>()
+  const terminalLabels = new Map<string, string>()
+
+  const trackTerminalCall = (data: Record<string, unknown>): void => {
+    const name = stringOf(data.name)
+    const callId = stringOf(data.callId)
+    if (name === null || callId === null) return
+    if (name !== 'terminal_open' && name !== 'terminal_close') return
+    let args: Record<string, unknown> = {}
+    if (typeof data.arguments === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(data.arguments)
+        if (isRecord(parsed)) args = parsed
+      } catch {
+        // A malformed call is not a notification.
+      }
+    }
+    terminalCalls.set(callId, {
+      kind: name === 'terminal_open' ? 'open' : 'close',
+      ...(stringOf(args.name) === null ? {} : { name: stringOf(args.name) as string }),
+      ...(stringOf(args.type) === null ? {} : { type: stringOf(args.type) as string }),
+      ...(stringOf(args.sessionId) === null
+        ? {}
+        : { sessionId: stringOf(args.sessionId) as string }),
+    })
+  }
+
+  const terminalIntent = (
+    session: unknown,
+    data: Record<string, unknown>,
+  ): NotificationEvent | null => {
+    const message = isRecord(data.message) ? data.message : {}
+    const source = isRecord(message.source) ? message.source : {}
+    const callId = stringOf(source.callId) ?? stringOf(data.callId)
+    if (callId === null) return null
+    const call = terminalCalls.get(callId)
+    if (call === undefined) return null
+    terminalCalls.delete(callId)
+    const text = toolResultText(data)
+    const failed = message.isError === true
+    if (call.kind === 'open') {
+      if (failed || text === null) return null
+      const parsed = parseTerminalOpen(text)
+      const terminalId = parsed?.sessionId ?? call.sessionId ?? null
+      if (terminalId === null) return null
+      const label = parsed?.name ?? call.name ?? terminalId
+      terminalLabels.set(terminalId, label)
+      return {
+        ...factsOf(facts, session),
+        kind: 'terminal',
+        detail: terminalText(label, true),
+        variant: 'success',
+      }
+    }
+
+    const parsed = text === null ? null : parseTerminalClose(text)
+    const terminalId = parsed?.sessionId ?? call.sessionId ?? null
+    const label =
+      terminalId === null
+        ? (call.name ?? '持久终端')
+        : (terminalLabels.get(terminalId) ?? call.name ?? terminalId)
+    if (terminalId !== null) terminalLabels.delete(terminalId)
+    const reason = failed ? '出错' : (parsed?.reason ?? '已终止')
+    return {
+      ...factsOf(facts, session),
+      kind: 'terminal',
+      detail: terminalText(label, false, reason),
+      variant: 'failure',
+    }
+  }
+
   ctx.effect(() => {
     const offSession = ctx.on('session/event', (session, event) => {
-      if (isRecord(event) && event.type === 'assistant/message') {
+      if (!isRecord(event)) return
+      if (event.type === 'assistant/message') {
         rememberOutput(session, event)
+        return
+      }
+      const data = isRecord(event.data) ? event.data : {}
+      if (event.type === 'tool/call') {
+        trackTerminalCall(data)
+        return
+      }
+      if (event.type === 'tool/result') {
+        deliver(terminalIntent(session, data))
         return
       }
       deliver(intentFromSessionEvent(session, event, facts))

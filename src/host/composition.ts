@@ -44,11 +44,13 @@ import { createEventsHandler } from './routes/events.ts'
 import { createFirefoxPrefHandler } from './routes/firefox-pref.ts'
 import { type RouteHandlers, registerRoutes } from './routes/index.ts'
 import { createPageReportHandler } from './routes/pages.ts'
+import { createStartupReportHandler } from './routes/startup-report.ts'
 import { createStatusHandler } from './routes/status.ts'
 import { createSwHandler } from './routes/sw.ts'
 import { buildSelfCheck } from './self-check.ts'
 import { startSessions } from './sessions.ts'
 import { SseHub } from './sse-channel.ts'
+import { createStartupReporter } from './startup.ts'
 import { createSwAssetLoader } from './sw-asset.ts'
 import { createTokenService, loadOrCreateSecret, type TokenService, tokenKeyPath } from './token.ts'
 
@@ -117,9 +119,9 @@ function lazyTokenService(secret: Uint8Array, origin: () => string): TokenServic
 export async function compose(ctx: HostContext, config: PluginConfig): Promise<Composition> {
   const now = Date.now
   const startedAtMs = now()
-  const logger: LoggerLike = createSafeLogger(ctx.logger, { debug: () => config.debug })
   const root = packageRootFrom(import.meta.url)
   const stateDir = join(resolveHome(ctx), 'state', 'dsh-desktop-notify')
+  const logger: LoggerLike = createSafeLogger(ctx.logger, { debug: () => config.debug })
   const ledger = new ClickLedger({ path: join(stateDir, 'clicks.jsonl') })
   const swLoader = createSwAssetLoader(serviceWorkerPath(root))
   let swAssetAvailable = false
@@ -200,6 +202,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     runtime,
     origin: () => ctx.webServer.getOrigin(),
   })
+  const startupReporter = createStartupReporter({ ctx, notifier, logger })
 
   ctx.effect(
     () =>
@@ -257,6 +260,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     'firefox-pref': createFirefoxPrefHandler(createFirefoxPrefManager(), () =>
       ctx.webServer.getOrigin(),
     ),
+    'startup-report': createStartupReportHandler(startupReporter),
     sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub),
     'pages-report': createPageReportHandler({ registry, limiter: reportLimiter, now, logger }),
@@ -309,6 +313,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   }
   registerRoutes(ctx, { handlers, logger })
   startSessions(ctx, notifier, logger)
+  startupReporter.start()
 
   ctx.effect(
     () => () => {

@@ -8,8 +8,8 @@ const good: SelfCheckInput = {
   version: '3.0.0-rc.0',
   dshVersion: '0.2.2-rc.5',
   tokenDegraded: false,
-  routeCount: 8,
-  expectedRoutes: 8,
+  routeCount: 9,
+  expectedRoutes: 9,
   swAsset: true,
   nativeBackend: 'win32-toast',
   nativeAvailable: true,
@@ -34,7 +34,7 @@ describe('buildSelfCheck', () => {
   it('fails on a degraded key or a missing worker', () => {
     expect(buildSelfCheck({ ...good, tokenDegraded: true }).ok).toBe(false)
     expect(buildSelfCheck({ ...good, swAsset: false }).ok).toBe(false)
-    expect(buildSelfCheck({ ...good, routeCount: 7 }).ok).toBe(false)
+    expect(buildSelfCheck({ ...good, routeCount: 8 }).ok).toBe(false)
   })
 
   it('reports optional capability gaps without failing the whole check', () => {

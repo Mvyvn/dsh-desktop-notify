@@ -102,7 +102,7 @@ describe('parseConfig', () => {
       ledBrightness: 75,
     })
     expect(config).toMatchObject({ browser: true, silence: 'session', native: true, debug: false })
-    expect(config.kindSettings).toHaveLength(8)
+    expect(config.kindSettings).toHaveLength(10)
   })
 })
 
@@ -138,6 +138,7 @@ describe('plugin load', () => {
       '/dnotify/events',
       '/dnotify/firefox-pref',
       '/dnotify/pages/report',
+      '/dnotify/startup-report',
       '/dnotify/status',
       '/dnotify/sw.js',
     ])
