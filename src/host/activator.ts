@@ -61,7 +61,7 @@ export function createActivator(deps: ActivatorDeps): Activator {
   const makeId = deps.makeClickId ?? (() => makeClickId())
 
   const plan = (target: ClickTarget): ActivationPlan =>
-    planActivation(target, deps.registry.deliveryPages(), deps.now())
+    planActivation(target, deps.registry.deliveryPages())
 
   const activate = async (target: ClickTarget, entry: ClickEntry): Promise<ActivationOutcome> => {
     const clickId = makeId()

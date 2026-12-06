@@ -4,6 +4,7 @@
   "description": "为DSH会话事件推送桌面通知",
   "type": "module",
   "main": "lib/index.js",
+  "types": "lib/index.d.ts",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",

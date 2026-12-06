@@ -22,6 +22,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - Host ingress: explicit per-route authentication, page registry with sequence and capacity bounds, rate limits, and an RFC 9457 problem body.
 - Observability: owner-only `/status`, startup self-check, redacted logging boundary, and a rotating click ledger.
 - Tooling: TypeScript 7.1-rc, Biome, vitest, fast-check, esbuild client bundle, and a dependency-direction guard.
+- Public API: a `desktopNotify` Cordis service for other plugins with `push`, `pushAlways`, `notify`, v2 four-state click targets, capability probing, a live API switch, and synchronous `queued` results.
 
 ### Changed
 
@@ -39,6 +40,13 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - Windows native Toast clicks now open the loopback `/dnotify/click` landing page instead of a `dsh-notify:` custom scheme, which Windows 11 does not deliver from an unpackaged toast. A missing page becomes a new authenticated tab; an attached page receives the SSE navigation and the landing tab remains closable.
 - The dark-theme switch knob uses the base color on the light brand track instead of white-on-white; disabled controls dim their labels and switches consistently.
 - Plugin-page buttons, switches and the silence menu now animate with transform/opacity transitions; the old inline styles could not express hover or focus states.
+- DSH Desktop now uses page-level notifications while a page is attached: the click stays in the `dsh-app://app` page and switches the session without opening a browser. The runtime is read from the host profile, so a Desktop instance without a page is no longer mistaken for web. A Windows Desktop Toast without a page uses `dsh://open` instead of the HTTP landing page.
+- A click delivers to any page with a live SSE stream; permission, Firefox readiness and the ten-minute report window only gate browser notification display, not session navigation.
+- Linux D-Bus resolves `XDG_RUNTIME_DIR/bus` and `/run/user/<uid>/bus` when `DBUS_SESSION_BUS_ADDRESS` is absent, reconnects on the next show after a bus drop, and accepts the localized action label.
+- The external API returns `internal` instead of throwing, bounds session lists, keeps `settings-plugins` out of the public page targets, and leaves a `none` target without a native click action.
+- v2 profile keys `apiEnabled`, `ledPort`, `ledBaud` and `ledAttention` are accepted; `apiEnabled` maps to the API switch.
+- Firefox `user.js` is replaced atomically and is left untouched when it exceeds the read limit or cannot be read.
+- `/click` and `/activate` append a click ledger row with the entrance, result, target kind and page id.
 
 ### Security
 
@@ -49,6 +57,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 - The npm package is not published yet; the npm install entry becomes usable after the first publish.
 - The Linux D-Bus backend has not been tested against a real session bus.
+- DSH Desktop page-level notifications and the Windows `dsh://open` Toast launch have not been exercised on a real desktop build; Windows may ignore the custom scheme.
 - DSH Desktop paths have not been tested on a real desktop build.
 - DSH Desktop without an attached page can only raise the shell window; `dsh://open` carries no session parameter.
 - DSH Desktop native clicks have not been exercised end-to-end: Windows Toast reaches `/dnotify/click`, which reports `desktop-unsupported`; the `/dnotify/activate` raise-and-deliver path is covered by tests, not by a real desktop click.

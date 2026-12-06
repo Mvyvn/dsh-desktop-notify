@@ -12,7 +12,7 @@
  * path is never accepted.
  */
 
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { FirefoxPrefSnapshot } from '../shared/contract.ts'
@@ -36,6 +36,8 @@ export interface FirefoxPrefManager {
 export interface FirefoxApplyResult {
   readonly snapshot: FirefoxPrefSnapshot
   readonly profilePath: string | null
+  /** Set when the existing user.js could not be read safely and was left alone. */
+  readonly error?: 'user-js-too-large' | 'user-js-unreadable'
 }
 
 /** Construction seam for tests and non-default homes. */
@@ -191,14 +193,37 @@ function managedValue(text: string): boolean | null {
   return readPref(match[0])
 }
 
-function writeBlock(path: string, value: boolean): void {
-  const current = readSmall(path, MAX_USER_JS_BYTES) ?? ''
+type UserJsRead =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: 'user-js-too-large' | 'user-js-unreadable' }
+
+function readUserJs(path: string): UserJsRead {
+  try {
+    if (statSync(path).size > MAX_USER_JS_BYTES) {
+      return { ok: false, error: 'user-js-too-large' }
+    }
+    return { ok: true, text: readFileSync(path, 'utf8') }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, text: '' }
+    return { ok: false, error: 'user-js-unreadable' }
+  }
+}
+
+function writeBlock(
+  path: string,
+  value: boolean,
+): 'user-js-too-large' | 'user-js-unreadable' | null {
+  const current = readUserJs(path)
+  if (!current.ok) return current.error
   const block = `${BLOCK_START}\nuser_pref("${FIREFOX_NOTIFICATION_PREF}", ${value ? 'true' : 'false'});\n${BLOCK_END}`
   const pattern = blockPattern()
-  const next = pattern.test(current)
-    ? current.replace(pattern, `\n${block}\n`)
-    : `${current.replace(/\s*$/, '')}\n\n${block}\n`
-  writeFileSync(path, next, 'utf8')
+  const next = pattern.test(current.text)
+    ? current.text.replace(pattern, `\n${block}\n`)
+    : `${current.text.replace(/\s*$/, '')}\n\n${block}\n`
+  const temporary = `${path}.ddn-${String(process.pid)}.tmp`
+  writeFileSync(temporary, next, 'utf8')
+  renameSync(temporary, path)
+  return null
 }
 
 function snapshotOf(profile: Profile | undefined): FirefoxPrefSnapshot {
@@ -235,8 +260,12 @@ export function createFirefoxPrefManager(options: FirefoxPrefOptions = {}): Fire
       if (profile === undefined) {
         return { snapshot: snapshotOf(undefined), profilePath: null }
       }
-      writeBlock(join(profile.path, 'user.js'), action !== 'set')
-      return { snapshot: snapshotOf(profile), profilePath: profile.path }
+      const error = writeBlock(join(profile.path, 'user.js'), action !== 'set')
+      return {
+        snapshot: snapshotOf(profile),
+        profilePath: profile.path,
+        ...(error === null ? {} : { error }),
+      }
     },
   }
 }

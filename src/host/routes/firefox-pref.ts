@@ -73,6 +73,15 @@ export function createFirefoxPrefHandler(
     }
 
     const result = manager.apply(action)
+    if (result.error !== undefined) {
+      sendProblem(
+        res,
+        'internal',
+        '无法安全读取 Firefox user.js，未写入任何内容。',
+        '/dnotify/firefox-pref',
+      )
+      return
+    }
     const wantsRestart =
       typeof json.value === 'object' &&
       json.value !== null &&

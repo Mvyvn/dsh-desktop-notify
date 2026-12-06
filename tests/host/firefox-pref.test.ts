@@ -63,6 +63,15 @@ describe('Firefox preference manager', () => {
     expect(afterRevert).toContain(`${FIREFOX_NOTIFICATION_PREF}", true`)
   })
 
+  it('refuses to overwrite a user.js it cannot read safely', async () => {
+    const { root, user } = await fixture(true)
+    const big = `//${'x'.repeat(1024 * 1024)}`
+    await writeFile(user, big)
+    const result = createFirefoxPrefManager({ root }).apply('set')
+    expect(result.error).toBe('user-js-too-large')
+    expect(await readFile(user, 'utf8')).toBe(big)
+  })
+
   it('does not expose a profile whose path escapes the Firefox root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'ddn-firefox-'))
     roots.push(root)

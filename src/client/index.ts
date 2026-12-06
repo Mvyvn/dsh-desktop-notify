@@ -151,6 +151,19 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     presence.reportNow()
   }
 
+  if (
+    runtime === 'desktop' &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'default'
+  ) {
+    // Electron's permission handler grants non-media permissions, but the
+    // renderer still starts at `default`. One request at load makes the
+    // page-level notification lane usable without a polling loop.
+    void Notification.requestPermission().then(() => {
+      reportNow()
+    })
+  }
+
   if (runtime === 'web' && isFirefoxOnWindows()) {
     void readFirefoxPref().then((snapshot) => {
       browserReady = snapshot === null ? true : snapshot.configured
@@ -205,6 +218,11 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     pageId,
     document,
     window,
+    onHello: () => {
+      // Re-announce after a reconnect: a delivery decision must not depend on
+      // a report that only happened before the connection dropped.
+      presence.reportNow()
+    },
     onDelivery: (delivery: Delivery) => {
       void presentDelivery(runtime, delivery, pageNotifier)
     },
@@ -269,12 +287,12 @@ async function presentDelivery(
   delivery: Delivery,
   pageNotifier: PageNotifier,
 ): Promise<void> {
-  if (runtime !== 'web') return
-  // The page path keeps the click handler in the page, which is the only
-  // place a minimized Firefox window can be restored. The worker path is a
-  // fallback for a page that cannot construct a Notification.
+  // The page path keeps the click handler in the page. On desktop this is the
+  // only path that can avoid opening a browser: Electron still shows the
+  // Notification, but the click stays in the page and can switch the session.
   const pageResult = pageNotifier.show(delivery)
   if (pageResult.shown || pageResult.reason !== 'show-failed') return
+  if (runtime !== 'web') return
   const registration = await registrationWithin(READY_TIMEOUT_MS)
   if (registration === null) return
   await showDelivery(registration, delivery)

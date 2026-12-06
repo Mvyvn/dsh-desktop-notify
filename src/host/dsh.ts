@@ -85,6 +85,8 @@ export interface HostContext {
       next: () => Promise<void>,
     ) => Promise<void> | void,
   ): () => void
+  /** Register a Cordis service; the returned disposer withdraws it. */
+  provide?(name: string, value: unknown): (() => void) | undefined
   get(name: string): unknown
 }
 
@@ -136,11 +138,21 @@ export function asHostContext(value: unknown): HostContext {
   if (typeof value.on !== 'function' || typeof value.get !== 'function') {
     throw new Error('dsh-desktop-notify: plugin context is not a Cordis context')
   }
+  const provide =
+    typeof value.provide === 'function'
+      ? (name: string, service: unknown): (() => void) | undefined =>
+          (value.provide as (name: string, service: unknown) => (() => void) | undefined).call(
+            value,
+            name,
+            service,
+          )
+      : undefined
   return {
     webServer: webServer as unknown as WebServerLike,
     logger: loggerOf(value.logger),
     effect: (value.effect as HostContext['effect']).bind(value),
     on: (value.on as HostContext['on']).bind(value),
+    ...(provide === undefined ? {} : { provide }),
     get: (value.get as HostContext['get']).bind(value),
   }
 }

@@ -70,14 +70,14 @@ export function createAckHandler(deps: AckDeps): WebRouteLike['handler'] {
       return
     }
 
-    if (!remember(parsed.value.clickId)) {
-      sendEmpty(res, 204)
-      return
-    }
     const decision = deps.limiter.take(peer?.id ?? 'anonymous', deps.now())
     if (!decision.allowed) {
       res.setHeader('retry-after', String(decision.retryAfterSec))
       sendProblem(res, 'rate-limited', '回报过于频繁。', '/dnotify/ack')
+      return
+    }
+    if (!remember(parsed.value.clickId)) {
+      sendEmpty(res, 204)
       return
     }
     deps.onAck(parsed.value, peer, deps.now())

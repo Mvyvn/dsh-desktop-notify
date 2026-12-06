@@ -573,6 +573,7 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
     const nativeOn =
       typeof optimistic.native === 'boolean' ? optimistic.native : value.native !== false
     const debugOn = typeof optimistic.debug === 'boolean' ? optimistic.debug : value.debug === true
+    const apiOn = typeof optimistic.api === 'boolean' ? optimistic.api : value.api !== false
     const firefoxReady =
       !isFirefoxOnWindows() || firefox === null || (firefox.available && firefox.configured)
     const browserBlocked = permission !== 'granted' || !firefoxReady
@@ -821,6 +822,18 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
             writable,
             busy,
             onChange: (next: boolean) => setSwitch('debug', next),
+          }),
+        }),
+        React.createElement(Row, {
+          label: '对外 API',
+          disabled: !writable,
+          control: React.createElement(Switch, {
+            field: 'api',
+            label: '对外 API',
+            checked: apiOn,
+            writable,
+            busy,
+            onChange: (next: boolean) => setSwitch('api', next),
           }),
         }),
       ),

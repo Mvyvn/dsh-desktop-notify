@@ -23,6 +23,8 @@ export interface SilenceInput {
   readonly mode: SilenceMode
   /** Session the notification belongs to; `null` when it has none. */
   readonly sessionId: string | null
+  /** Sessions that may silence; takes precedence over `sessionId`. */
+  readonly sessionIds?: readonly string[]
   readonly pages: readonly DeliveryPage[]
   readonly now: number
 }
@@ -40,6 +42,9 @@ export function silenceReason(input: SilenceInput): SilenceReason | null {
   const focused = focusedPages(input)
   if (focused.length === 0) return null
   if (input.mode === 'tab') return 'watching-tab'
-  if (input.sessionId === null) return null
-  return focused.some((page) => page.sessionId === input.sessionId) ? 'watching-session' : null
+  const ids = input.sessionIds ?? (input.sessionId === null ? [] : [input.sessionId])
+  if (ids.length === 0) return null
+  return focused.some((page) => page.sessionId !== null && ids.includes(page.sessionId))
+    ? 'watching-session'
+    : null
 }

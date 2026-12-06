@@ -62,8 +62,15 @@ describe('decideLane', () => {
     expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({ kind: 'native' })
   })
 
-  it('uses the native lane on desktop even while a page is attached', () => {
-    expect(decideLane({ ...base, runtime: 'desktop' })).toEqual({ kind: 'native' })
+  it('uses the browser lane on desktop while a page is attached', () => {
+    expect(decideLane({ ...base, runtime: 'desktop' })).toEqual({
+      kind: 'browser',
+      pageId: 'p_0000000000000001',
+    })
+  })
+
+  it('uses the native lane on desktop with no attached page', () => {
+    expect(decideLane({ ...base, runtime: 'desktop', pages: [] })).toEqual({ kind: 'native' })
   })
 
   it('silences the session the user is reading', () => {

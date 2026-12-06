@@ -548,6 +548,13 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
   const terminalCalls = new Map<string, TerminalCall>()
   const terminalLabels = new Map<string, string>()
 
+  const remember = <T>(map: Map<string, T>, key: string, value: T): void => {
+    map.set(key, value)
+    if (map.size <= 64) return
+    const oldest = map.keys().next()
+    if (!oldest.done) map.delete(oldest.value)
+  }
+
   const trackTerminalCall = (data: Record<string, unknown>): void => {
     const name = stringOf(data.name)
     const callId = stringOf(data.callId)
@@ -562,7 +569,7 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
         // A malformed call is not a notification.
       }
     }
-    terminalCalls.set(callId, {
+    remember(terminalCalls, callId, {
       kind: name === 'terminal_open' ? 'open' : 'close',
       ...(stringOf(args.name) === null ? {} : { name: stringOf(args.name) as string }),
       ...(stringOf(args.type) === null ? {} : { type: stringOf(args.type) as string }),
@@ -591,7 +598,7 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
       const terminalId = parsed?.sessionId ?? call.sessionId ?? null
       if (terminalId === null) return null
       const label = parsed?.name ?? call.name ?? terminalId
-      terminalLabels.set(terminalId, label)
+      remember(terminalLabels, terminalId, label)
       return {
         ...factsOf(facts, session),
         kind: 'terminal',

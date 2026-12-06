@@ -24,6 +24,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 | 系统通知点击   | HMAC 能力令牌      | 对单个目标触发一次激活               |
 | 本机协议转发器 | HMAC 能力令牌      | 提交一次激活；只访问回环地址         |
 | DSH 宿主       | 进程内上下文       | 订阅事件、注册路由、写账本           |
+| 其它 DSH 插件  | 进程内 Cordis 服务 | 经 `desktopNotify` 推送；受 API 开关约束 |
 
 系统通知与协议 URI 视为不可信输入；页面文本、会话标题与外部 URL 同样不可信。插件不信任 `X-Forwarded-*`，也不根据 User-Agent 做安全判断。
 
@@ -33,6 +34,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 - OS 入口使用 HMAC-SHA256 令牌：`ddn1.<payload>.<signature>`。payload 绑定目标、受众（origin）、过期时间与随机 id；签名使用常量时间比较。
 - 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
+- `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
 - Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。
 
 ## 输入与输出
@@ -61,7 +63,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 - Windows 原生后端在首次原生投递时向当前用户 HKCU 写入 AUMID 与兼容用的 `dsh-notify:` 协议注册；Toast 点击实际打开回环 `/dnotify/click`，不依赖该协议。注册内容不含通知正文或令牌，失败时按原生投递失败处理。
 - DSH Desktop 页面使用 `dsh-app://app`；Service Worker 不可用，页面不能聚焦隐藏窗口。桌面端设计为由宿主通过 `dsh://open` 抬窗，有页面时再通过 SSE 投递目标；无页面时只抬窗，点击链尚未真机验证。
 - 插件不伪造 Windows 前台权，不使用 `SendInput`、`ALT` 或 `AttachThreadInput`。
-- Firefox 通知兼容性偏好只由 Firefox on Windows 触发；Linux Firefox 不读取这个 Windows 专用偏好，也不执行额外兼容判断。
+- Firefox 通知兼容性偏好只由 Firefox on Windows 触发；Linux Firefox 不读取这个 Windows 专用偏好，也不执行额外兼容判断。`user.js` 超过 1 MiB 或读取失败时拒绝写入并保留原文件，成功写入使用临时文件替换。
 - 不引入浏览器扩展；没有扩展时，原生通知点击无法选中已有后台标签，这是平台边界。
 
 ## 不在范围

@@ -8,3 +8,14 @@
  */
 
 export { apply, Config, inject, name } from './host/plugin.ts'
+export {
+  NOTIFY_API_CAPABILITIES,
+  NOTIFY_API_VERSION,
+  type NotifyApi,
+  type NotifyApiItem,
+  type NotifyApiOutcome,
+  type NotifyApiReason,
+  type NotifyClick,
+  type NotifySessionRef,
+  type NotifyUrgency,
+} from './shared/api.ts'

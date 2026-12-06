@@ -38,10 +38,11 @@ shared <- client
 | ------- | ---------------------------- | -------------------------------------------------------------- |
 | web     | `browser` 开且存在可投递页面 | browser：SSE 到页面，页面级 Notification；Service Worker 仅后备 |
 | web     | `browser` 关或无页面          | native：WinRT Toast 或 D-Bus 通知                              |
-| desktop | 任意                         | native：宿主系统通知；设计上点击先 `dsh://open` 抬窗，有页面时再通过 SSE 投递目标（真机未验证） |
+| desktop | `browser` 开且存在已连接页面 | browser：页面级 Notification；点击留在页面，由页面执行 `openSession` |
+| desktop | 无页面或 `browser` 关         | native：Linux D-Bus 进程内回调；Windows Toast 使用 `dsh://open` 抬窗（协议投递未真机验证） |
 | 任意    | 静默档命中                   | silent                                                         |
 
-浏览器通知由页面创建：点击处理留在页面内，`notification.close()` 后调用 `window.focus()`，因此最小化的 Firefox 窗口可以恢复；Service Worker 通知只在页面无法构造 `Notification` 时作为后备，点击后聚焦已有窗口、向页面发送导航消息。页面调用 `uiWorkspace.openSession`，并按真实结果回报。Windows 原生 Toast 的点击目标固定为 loopback GET `/dnotify/click`：浏览器打开落地页，有页面时投递 SSE，无页面时 302 到已认证深链；Linux D-Bus 的 `ActionInvoked` 直接回调宿主，不经过浏览器。自定义 `dsh-notify:` 协议在 Windows 11 未打包 Toast 上不会被投递，不能再作为点击路径；`/dnotify/activate` 仅保留兼容入口。桌面端不注册 Service Worker。
+桌面端优先使用页面级 Notification：Electron 仍由系统显示通知，但点击处理留在 `dsh-app://app` 页面内，页面执行 `openSession`，不会打开浏览器。只有没有已连接页面时才回退原生通道；Linux D-Bus 的 `ActionInvoked` 在宿主进程内回调，Windows Toast 的 launch 为 `dsh://open`（Windows 11 未打包 Toast 是否投递该协议尚未真机验证）。`/dnotify/click` 在 desktop 返回 `desktop-unsupported`，只作为旧通知的兜底；不再把桌面点击导向浏览器。Web 端 Windows Toast 的点击仍打开 loopback `/dnotify/click`：有页面时投递 SSE，无页面时 302 到已认证深链。自定义 `dsh-notify:` 协议在 Windows 11 未打包 Toast 上不会被投递，`/dnotify/activate` 仅保留兼容入口。桌面端不注册 Service Worker。
 
 浏览器通知权限由插件页的 `plugins.bundle.config` 配置区承担：浏览器通知、原生通知、调试日志、逐项通知与权限状态都在这里；侧边栏不放置通知图标。插件是否加载由插件页顶部的原生开关控制，配置区不再重复总开关。宿主导出的 `Config` 字段是 volatile，`parseConfig` 返回 getter，通知编排每次投递读取最新值，所以开关不需要重载插件。`browser=false` 时 lane 选择跳过浏览器通道并改走原生；`native=false` 时原生通道被拒绝。逐项配置沿用 v2 的 `types: [{ kind, enabled, silence }]`；`normalizeKindSettings` 把旧 v2 kind 名映射到对应 v3 项，并由 `notifier` 在选 lane 前读取该项。`插件启动简报` 固定在列表第一行，静默档强制 `never`、不可选择；`持久终端` 是独立 kind，不再并入后台任务。
 
@@ -51,7 +52,7 @@ shared <- client
 
 权限本身由一个监听弹窗处理：页面加载时若权限不是 `granted` 就显示“开启桌面通知”，`navigator.permissions` 的 `PermissionStatus.onchange` 保持同步；点“设置”调用 `Notification.requestPermission()`，授权后关闭；`denied` 时只提示站点权限，因为脚本不能再次弹授权框。弹窗在 `ctx.effect` 中注册并在卸载时移除 DOM 与监听器。
 
-Windows 原生 Toast 的点击必然打开一个浏览器标签：没有页面时它就是目标深链的落点；有页面时宿主先投递 SSE，落地页作为可关闭的说明页保留。浏览器不允许脚本关闭由系统打开的标签，这是 `/click` 落地页方案的已知代价。
+Web 端的 Windows 原生 Toast 点击会打开一个浏览器标签：没有页面时它就是目标深链的落点；有页面时宿主先投递 SSE，落地页作为可关闭的说明页保留。浏览器不允许脚本关闭由系统打开的标签，这是 `/click` 落地页方案的已知代价。桌面端不生成这种 HTTP launch。
 
 Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.windows.notificationserver.enabled=false` 时点击回到页面，窗口可恢复但 Windows 不授予浏览器前台权；`true` 时点击由 Notification Server 接管，页面与 Service Worker 收不到事件，连恢复都不会发生。因此产品固定要求 `false`，接受“恢复但不置顶”，不引入宿主前台 helper，也不伪造前台权。
 
@@ -63,7 +64,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 - 页面级通知的点击在页面任务里执行，页面 ack `navigated` 或失败原因，入口记为 `browser-page`。
 - Service Worker 只在页面通知不可用时兜底，且只在无法交付时 ack：`focus-failed`、`no-window`、`open-failed`；成功交给页面后由页面 ack。
-- `/click` 与 `/activate` 的投递结果由宿主在激活器中记录，不等待页面回报。
+- `/click` 与 `/activate` 的投递结果由路由写入账本（入口分别记为 `http` 与 `protocol`），同时增加点击计数；页面 ack 只覆盖浏览器入口。
 - 窗口恢复不等于前台：Firefox 的 `alerts.useSystemBackend.windows.notificationserver.enabled=false` 时点击能回到页面，但 Windows 不授予浏览器前台权，窗口可能仍被其他应用盖住；改为 `true` 会让点击不再回到页面。插件固定要求 `false`，接受该边界，不伪造前台权。
 
 ## 点击与鉴权
@@ -71,12 +72,16 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 - `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众与过期时间。
 - `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。该行只在 Firefox on Windows 显示，Linux Firefox 不读取这个 Windows 专用偏好。Windows 上用 `CloseMainWindow()` 请求 Firefox 正常关闭，等待进程退出后用同一 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；关闭失败或进程仍在时报告失败，不强杀。其它平台只写文件，需手动重启。
 - `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。
-- 页面 presence 上报 `permission` 与 `browserReady`；宿主只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器 lane，否则回退原生。权限或 Firefox 兼容性未完成时，插件页关闭并禁用浏览器开关；主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
+- 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。权限或 Firefox 兼容性未完成时，插件页关闭并禁用浏览器开关；主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
 - 数据路由要求 DSH Peer，并校验自定义请求头与同源来源。
 - 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。
 - Web 无页面点击必须先取得 DSH 的已认证入口，再附加目标深链；没有入口时降级并记录。
 
 协议细节在实现阶段进入 `src/shared` 与路由测试，本文只固定边界。
+
+## 对外 API
+
+`src/host/api.ts` 实现 `desktopNotify`，插件入口在 `apply` 的单个 effect 内用 `ctx.provide` 注册并随卸载撤回。服务只做 v2 载荷归一、API 开关、去重窗口与 `notifier.enqueue` 调用；lane、静默、原生可用性与点击目标仍由既有模块决定。`push` 使用会话门控，`pushAlways` 使用 `never` 静默并跳过 1.5 秒去重窗口，两者都受插件页「对外 API」开关约束。失败不占用去重窗口，返回稳定错误码而不是后端文本。该服务不新增 HTTP 路由，也不接受网络调用；外部 intent 的 kind 固定为 `external`，不进入逐项通知配置。完整契约见 [API.md](API.md)。
 
 ## 数据所有权
 
@@ -87,6 +92,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 | 点击的准入与执行结果             | 点击执行器与账本 |
 | 令牌密钥                         | 令牌服务         |
 | 通知文本                         | domain 通知模型  |
+| 对外 API 的载荷归一与去重        | API 适配器       |
 | Firefox `user.js` 托管块         | Firefox 偏好管理器 |
 | 启动简报计数与发送时机           | 启动简报 reporter |
 | 持久终端开始/终止与标签          | 会话事件跟踪器   |
@@ -100,7 +106,8 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 5. `src` 不使用轮询：`setInterval` 为零，定时器均为可取消的单次定时器。
 6. domain 不依赖 IO、框架或三方包。
 7. 日志与账本不包含令牌、Cookie 或通知正文。
-8. 桌面端不注册 Service Worker；DSH Desktop 上的原生点击链尚未真机验证：Linux D-Bus 的 `ActionInvoked` 直接回调宿主，Windows Toast 的 `/click` 在桌面端返回 `desktop-unsupported`。
+8. 桌面端不注册 Service Worker；DSH Desktop 的页面级通知与 Windows `dsh://open` Toast 投递尚未真机验证：Linux D-Bus 的 `ActionInvoked` 直接回调宿主，Windows Toast 的 `/click` 在桌面端返回 `desktop-unsupported`。
+9. 对外 API 只经 `notifier.enqueue` 投递，不新增第二条通道或重试路径。
 
 ## 规模与预算
 

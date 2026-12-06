@@ -9,11 +9,13 @@ import { compose } from '../../src/host/composition.ts'
 import { parseConfig } from '../../src/host/config.ts'
 import { asHostContext, type HostContext, type WebRouteLike } from '../../src/host/dsh.ts'
 import { apply } from '../../src/host/plugin.ts'
+import { NOTIFY_API_VERSION } from '../../src/shared/api.ts'
 
 interface Harness {
   readonly ctx: HostContext
   readonly routes: WebRouteLike[]
   readonly logs: string[]
+  readonly provided: Map<string, unknown>
   readonly disposeAll: () => void
 }
 
@@ -21,6 +23,7 @@ function harness(home: string): Harness {
   const routes: WebRouteLike[] = []
   const logs: string[] = []
   const disposers: (() => void)[] = []
+  const provided = new Map<string, unknown>()
   const ctx: HostContext = {
     webServer: {
       register(route) {
@@ -46,12 +49,19 @@ function harness(home: string): Harness {
       return () => undefined
     },
     on: () => () => undefined,
+    provide: (name, value) => {
+      provided.set(name, value)
+      return () => {
+        provided.delete(name)
+      }
+    },
     get: (name) => (name === 'dshHomePath' ? () => home : undefined),
   }
   return {
     ctx,
     routes,
     logs,
+    provided,
     disposeAll: () => {
       for (const dispose of disposers.splice(0)) dispose()
     },
@@ -100,8 +110,13 @@ describe('parseConfig', () => {
       ledEnabled: true,
       ledBuzzer: true,
       ledBrightness: 75,
+      apiEnabled: false,
+      ledPort: 'COM5',
+      ledBaud: 115200,
+      ledAttention: true,
     })
     expect(config).toMatchObject({ browser: true, silence: 'session', native: true, debug: false })
+    expect(config.api).toBe(false)
     expect(config.kindSettings).toHaveLength(10)
   })
 })
@@ -145,6 +160,23 @@ describe('plugin load', () => {
     expect(test.routes.some((route) => route.kind === 'prefix' && route.auth === 'deny')).toBe(true)
     expect(test.logs).toContain('plugin.started')
     test.disposeAll()
+  })
+
+  it('registers the desktopNotify service and withdraws it on dispose', async () => {
+    const dir = await home()
+    const test = harness(dir)
+    await apply(test.ctx, {})
+    const api = test.provided.get('desktopNotify') as
+      | { readonly apiVersion: string; readonly push: unknown }
+      | undefined
+    expect(api?.apiVersion).toBe(NOTIFY_API_VERSION)
+    expect(typeof api?.push).toBe('function')
+    test.disposeAll()
+    expect(test.provided.has('desktopNotify')).toBe(false)
+    await apply(test.ctx, {})
+    expect(test.provided.has('desktopNotify')).toBe(true)
+    test.disposeAll()
+    expect(test.provided.has('desktopNotify')).toBe(false)
   })
 
   it('fails the load on invalid configuration before registering anything', async () => {

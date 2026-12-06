@@ -34,12 +34,27 @@ export async function apply(rawCtx: unknown, rawConfig: unknown): Promise<void> 
   const config = parseConfig(rawConfig)
   try {
     const composition = await compose(ctx, config)
-    ctx.effect(
-      () => () => {
+    ctx.effect(() => {
+      let withdraw: (() => void) | undefined
+      if (typeof ctx.provide === 'function') {
+        try {
+          const dispose = ctx.provide('desktopNotify', composition.api)
+          if (typeof dispose === 'function') withdraw = dispose
+          else ctx.logger.warn({}, 'api.service-no-disposer')
+        } catch (error) {
+          ctx.logger.warn(
+            { error: error instanceof Error ? error.name : 'unknown' },
+            'api.service-registration-failed',
+          )
+        }
+      } else {
+        ctx.logger.warn({}, 'api.service-unavailable')
+      }
+      return () => {
+        withdraw?.()
         void composition.dispose()
-      },
-      'dsh-desktop-notify: composition',
-    )
+      }
+    }, 'dsh-desktop-notify: composition')
     ctx.logger.info(
       {
         version: PLUGIN_VERSION,

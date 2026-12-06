@@ -10,9 +10,10 @@
  * `dsh://open` carries no session parameter.
  */
 
-import type { Runtime } from '../../shared/contract.ts'
+import type { AckResult, Runtime } from '../../shared/contract.ts'
 import type { Activator } from '../activator.ts'
 import type { WebRouteLike } from '../dsh.ts'
+import type { ClickRecord } from '../ledger.ts'
 import type { RateLimiter } from '../rate-limit.ts'
 import type { TokenService } from '../token.ts'
 import { readToken, rejectRateLimited, rejectToken, remoteKey } from './admission.ts'
@@ -25,6 +26,8 @@ export interface ActivateRouteDeps {
   readonly limiter: RateLimiter
   readonly runtime: () => Runtime
   readonly now: () => number
+  /** Diagnostic sink for a click this entrance handled. */
+  readonly recordClick?: (row: ClickRecord) => void
 }
 
 /** Build the activate handler. */
@@ -50,11 +53,23 @@ export function createActivateHandler(deps: ActivateRouteDeps): WebRouteLike['ha
     }
 
     const outcome = await deps.activator.activate(verified.target, 'protocol')
+    const record = (result: AckResult, pageId: string | null = null): void => {
+      deps.recordClick?.({
+        clickId: outcome.clickId,
+        entry: 'protocol',
+        result,
+        targetKind: verified.target.kind,
+        pageId,
+        atMs: deps.now(),
+      })
+    }
     switch (outcome.kind) {
       case 'ignored':
+        record('no-window')
         sendJson(res, 200, { plan: 'ignored' })
         return
       case 'delivered':
+        record('navigated', outcome.pageId)
         sendJson(res, 200, {
           plan: outcome.focused ? 'focused' : 'delivered',
           delivered: true,
@@ -62,12 +77,15 @@ export function createActivateHandler(deps: ActivateRouteDeps): WebRouteLike['ha
         })
         return
       case 'focused':
+        record('navigated')
         sendJson(res, 200, { plan: 'focused', delivered: false })
         return
       case 'opened':
+        record('navigated')
         sendJson(res, 200, { plan: 'opened' })
         return
       case 'failed':
+        record(outcome.reason === 'not-ready' ? 'not-ready' : 'open-failed')
         if (outcome.reason === 'not-ready') {
           sendProblem(res, 'server-busy', '页面连接刚刚断开，请再点一次通知。', '/dnotify/activate')
         } else {

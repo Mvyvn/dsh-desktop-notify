@@ -9,7 +9,7 @@
  */
 
 import type { ClickTarget } from '../shared/target.ts'
-import { type DeliveryPage, pickDeliveryPage } from './page-selection.ts'
+import { type DeliveryPage, pickAttachedPage } from './page-selection.ts'
 
 /** What a click handler should do next. */
 export type ActivationPlan =
@@ -28,7 +28,6 @@ export type ActivationPlan =
 export function planActivation(
   target: ClickTarget,
   pages: readonly DeliveryPage[],
-  now: number,
 ): ActivationPlan {
   switch (target.kind) {
     case 'none':
@@ -37,7 +36,7 @@ export function planActivation(
       return { kind: 'open-url', url: target.url }
     case 'session':
     case 'page': {
-      const page = pickDeliveryPage(pages, now)
+      const page = pickAttachedPage(pages)
       return page === undefined
         ? { kind: 'open-deep-link' }
         : { kind: 'deliver', pageId: page.pageId }

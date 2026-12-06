@@ -21,10 +21,11 @@ export interface NotificationItem {
   /** Replaces the previous notification with the same tag on platforms that support it. */
   readonly tag: string
   /**
-   * Already-issued activation URL for this delivery. Backends treat it as an
-   * opaque string: it contains a capability token and must never be logged.
+   * Already-issued activation URL for this delivery, or `null` when the
+   * notification has no click target. Backends treat it as an opaque string:
+   * it may contain a capability token and must never be logged.
    */
-  readonly activationUrl: string
+  readonly activationUrl: string | null
   readonly targetKind: TargetKind
   readonly createdAtMs: number
 }

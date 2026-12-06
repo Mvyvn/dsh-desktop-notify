@@ -12,10 +12,11 @@
 
 import type { ServerResponse } from 'node:http'
 import { planActivation } from '../../domain/activation.ts'
-import type { Runtime } from '../../shared/contract.ts'
+import type { AckResult, Runtime } from '../../shared/contract.ts'
 import { type ClickId, makeClickId } from '../../shared/ids.ts'
 import type { WebRouteLike } from '../dsh.ts'
 import type { EntryUrlCapture } from '../entry-url.ts'
+import type { ClickRecord } from '../ledger.ts'
 import type { PageRegistry } from '../page-registry.ts'
 import type { RateLimiter } from '../rate-limit.ts'
 import type { SseHub } from '../sse-channel.ts'
@@ -33,6 +34,8 @@ export interface ClickRouteDeps {
   readonly runtime: () => Runtime
   readonly now: () => number
   readonly makeClickId?: () => ClickId
+  /** Diagnostic sink for a click this entrance handled. */
+  readonly recordClick?: (row: ClickRecord) => void
 }
 
 const EXPLANATION = `<!doctype html>
@@ -94,28 +97,70 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
     }
 
     const target = verified.target
-    const plan = planActivation(target, deps.registry.deliveryPages(), deps.now())
+    const clickId = makeId()
+    const record = (result: AckResult, pageId: string | null = null): void => {
+      deps.recordClick?.({
+        clickId,
+        entry: 'http',
+        result,
+        targetKind: target.kind,
+        pageId,
+        atMs: deps.now(),
+      })
+    }
+    const deepLink = (): string | null => {
+      try {
+        return deps.entry.deepLink(target)
+      } catch {
+        return null
+      }
+    }
+    const plan = planActivation(target, deps.registry.deliveryPages())
     switch (plan.kind) {
       case 'ignore':
         sendEmpty(res, 204)
         return
-      case 'open-url':
-        redirect(res, target.kind === 'url' ? target.url : deps.entry.deepLink(target))
+      case 'open-url': {
+        const link = target.kind === 'url' ? target.url : deepLink()
+        if (link === null) {
+          record('open-failed')
+          sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
+          return
+        }
+        record('navigated')
+        redirect(res, link)
         return
-      case 'open-deep-link':
-        redirect(res, deps.entry.deepLink(target))
+      }
+      case 'open-deep-link': {
+        const link = deepLink()
+        if (link === null) {
+          record('open-failed')
+          sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
+          return
+        }
+        record('navigated')
+        redirect(res, link)
         return
+      }
       case 'deliver': {
+        const link = deepLink()
+        if (link === null) {
+          record('open-failed')
+          sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
+          return
+        }
         const delivered = deps.hub.sendNavigate(plan.pageId, {
-          clickId: makeId(),
+          clickId,
           target,
-          deepLink: deps.entry.deepLink(target),
+          deepLink: link,
           atMs: deps.now(),
         })
         if (!delivered) {
+          record('not-ready', plan.pageId)
           sendProblem(res, 'server-busy', '页面连接刚刚断开，请再点一次通知。', '/dnotify/click')
           return
         }
+        record('navigated', plan.pageId)
         explanation(res)
       }
     }

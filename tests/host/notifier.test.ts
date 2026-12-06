@@ -140,12 +140,28 @@ describe('createNotifier', () => {
     expect(test.metrics.snapshot().deliveries).toBe(0)
   })
 
-  it('uses the native lane on desktop even with a page attached', async () => {
+  it('uses the browser lane on desktop when a page is attached', async () => {
     const test = setup('desktop')
     attach(test.registry, 'session-b')
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'browser', delivered: true })
+    expect(test.backend.show).not.toHaveBeenCalled()
+    expect(test.hub.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not issue a native activation for a non-clickable target', async () => {
+    const test = setup()
+    await test.notifier.notify({ ...intent, target: { kind: 'none' } })
+    const item = test.backend.show.mock.calls[0]?.[0] as { activationUrl: string | null }
+    expect(item.activationUrl).toBeNull()
+  })
+
+  it('uses dsh://open for a Windows toast on desktop without a page', async () => {
+    const test = setup('desktop')
     await test.notifier.notify(intent)
     expect(test.backend.show).toHaveBeenCalledTimes(1)
-    expect(test.hub.send).not.toHaveBeenCalled()
+    const item = test.backend.show.mock.calls[0]?.[0] as { activationUrl: string }
+    expect(item.activationUrl).toBe('dsh://open')
   })
 
   it('drops a failed browser write instead of falling back to native', async () => {
@@ -255,5 +271,56 @@ describe('createNotifier', () => {
     const outcome = await offline.notify(intent)
     expect(outcome).toEqual({ lane: 'native', delivered: false, reason: 'unavailable' })
     expect(test.backend.show).not.toHaveBeenCalled()
+  })
+
+  it('enqueues a browser intent synchronously', () => {
+    const test = setup()
+    attach(test.registry, 'session-b')
+    expect(test.notifier.enqueue(intent)).toEqual({
+      lane: 'browser',
+      delivered: true,
+      queued: true,
+    })
+    expect(test.hub.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a native intent and shows it after the call returns', async () => {
+    const test = setup()
+    expect(test.notifier.enqueue(intent)).toEqual({
+      lane: 'native',
+      delivered: false,
+      queued: true,
+    })
+    await vi.waitFor(() => expect(test.backend.show).toHaveBeenCalledTimes(1))
+  })
+
+  it('honors a call-level silence override', () => {
+    const test = setup()
+    attach(test.registry, 'session-a')
+    expect(test.notifier.enqueue(intent, { silence: 'never', skipKindSetting: true })).toEqual({
+      lane: 'browser',
+      delivered: true,
+      queued: true,
+    })
+  })
+
+  it('silences when any supplied session matches the focused page', () => {
+    const test = setup()
+    attach(test.registry, 'session-b')
+    expect(test.notifier.enqueue({ ...intent, sessionIds: ['session-a', 'session-b'] })).toEqual({
+      lane: 'silent',
+      delivered: false,
+      queued: false,
+      reason: 'watching-session',
+    })
+  })
+
+  it('refuses an external intent that did not use the public API path', async () => {
+    const test = setup()
+    expect(await test.notifier.notify({ ...intent, kind: 'external' })).toEqual({
+      lane: 'silent',
+      delivered: false,
+      reason: 'kind-disabled',
+    })
   })
 })

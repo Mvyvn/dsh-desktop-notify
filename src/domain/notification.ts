@@ -17,7 +17,7 @@
  */
 
 import { LIMITS } from '../shared/contract.ts'
-import type { NotificationKind } from '../shared/kinds.ts'
+import type { IntentKind, NotificationKind } from '../shared/kinds.ts'
 import type { ClickTarget } from '../shared/target.ts'
 
 export { NOTIFICATION_KINDS, type NotificationKind } from '../shared/kinds.ts'
@@ -42,8 +42,13 @@ export interface NotificationEvent {
 
 /** The bounded notification a channel receives. */
 export interface NotificationIntent {
-  readonly kind: NotificationKind
+  readonly kind: IntentKind
   readonly target: ClickTarget
+  /**
+   * Sessions that may silence this intent. Defaults to the target session;
+   * the external API may gate on a session that is not the click target.
+   */
+  readonly sessionIds?: readonly string[]
   readonly title: string
   readonly body: string
 }

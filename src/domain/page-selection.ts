@@ -48,6 +48,23 @@ function isBetter(candidate: DeliveryPage, current: DeliveryPage): boolean {
 }
 
 /**
+ * The page a click command goes to, or `undefined` when none is attached.
+ *
+ * A click only needs a live SSE stream: permission and freshness describe
+ * whether a page can *display a browser notification*, not whether it can
+ * receive a navigate command. Keeping the two decisions apart is what lets a
+ * denied-permission or long-idle page still switch to the clicked session.
+ */
+export function pickAttachedPage(pages: readonly DeliveryPage[]): DeliveryPage | undefined {
+  let best: DeliveryPage | undefined
+  for (const page of pages) {
+    if (page.streams <= 0) continue
+    if (best === undefined || isBetter(page, best)) best = page
+  }
+  return best
+}
+
+/**
  * The page a delivery goes to, or `undefined` when none is attached.
  *
  * Focused pages beat unfocused ones even when an unfocused page reported

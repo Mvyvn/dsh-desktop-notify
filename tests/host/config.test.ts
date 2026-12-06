@@ -15,6 +15,7 @@ describe('live plugin config', () => {
     let native = true
     let silence: 'session' | 'tab' | 'never' = 'session'
     let debug = false
+    let api = true
     let types: unknown = DEFAULT_KIND_SETTINGS
 
     const config = parseConfig({
@@ -22,6 +23,7 @@ describe('live plugin config', () => {
       native: volatile(() => native),
       silence: volatile(() => silence),
       debug: volatile(() => debug),
+      api: volatile(() => api),
       types: volatile(() => types),
     })
 
@@ -29,6 +31,7 @@ describe('live plugin config', () => {
     expect(config.native).toBe(true)
     expect(config.silence).toBe('session')
     expect(config.debug).toBe(false)
+    expect(config.api).toBe(true)
     expect(kindSettingOf(config.kindSettings, 'turn-end')).toEqual({
       kind: 'turn-end',
       enabled: true,
@@ -39,12 +42,14 @@ describe('live plugin config', () => {
     native = false
     silence = 'never'
     debug = true
+    api = false
     types = [{ kind: 'turn-end', enabled: false, silence: 'never' }]
 
     expect(config.browser).toBe(false)
     expect(config.native).toBe(false)
     expect(config.silence).toBe('never')
     expect(config.debug).toBe(true)
+    expect(config.api).toBe(false)
     expect(kindSettingOf(config.kindSettings, 'turn-end')).toEqual({
       kind: 'turn-end',
       enabled: false,

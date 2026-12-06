@@ -147,6 +147,12 @@ describe('toast XML', () => {
     expect(xml).not.toContain('<script>')
   })
 
+  it('renders a toast with no activation for a non-clickable target', () => {
+    const xml = buildToastXml({ title: 'title', body: 'body', launch: null })
+    expect(xml).not.toContain('activationType')
+    expect(xml).not.toContain('launch=')
+  })
+
   it('accepts XML whitespace and rejects other controls and lone surrogates', () => {
     expect(hasInvalidXmlCharacter('中文 😀\n\t')).toBe(false)
     expect(hasInvalidXmlCharacter('\u0000')).toBe(true)
@@ -167,6 +173,11 @@ describe('toast launch', () => {
 
   it('refuses a custom-scheme launch instead of wrapping it', () => {
     expect(toastLaunch('dsh-notify:http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBeNull()
+  })
+
+  it('accepts the desktop shell entrance without a browser URL', () => {
+    expect(toastLaunch('dsh://open')).toBe('dsh://open')
+    expect(toastLaunch('dsh://open/')).toBeNull()
   })
 
   it('refuses anything that is not a loopback POST activation URL', () => {

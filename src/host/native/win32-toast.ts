@@ -193,18 +193,20 @@ export interface ToastXmlInput {
   readonly title: string
   readonly body: string
   /**
-   * Browser landing URL; always present because a click must reach the host.
-   * A custom scheme is not used: Windows 11 unpackaged toasts do not deliver
-   * one on a real click.
+   * Browser landing URL, `dsh://open`, or `null` for a notification with no
+   * click target. A custom scheme is not used for a browser landing URL:
+   * Windows 11 unpackaged toasts do not deliver one on a real click.
    */
-  readonly launch: string
+  readonly launch: string | null
 }
 
-/** Build a `ToastGeneric` document with a browser landing launch. */
+/** Build a `ToastGeneric` document, with or without an activation. */
 export function buildToastXml(input: ToastXmlInput): string {
+  const activation =
+    input.launch === null ? '' : ` activationType="protocol" launch="${escapeXml(input.launch)}"`
   return (
     '<?xml version="1.0" encoding="utf-8"?>' +
-    `<toast activationType="protocol" launch="${escapeXml(input.launch)}">` +
+    `<toast${activation}>` +
     '<visual><binding template="ToastGeneric">' +
     `<text>${escapeXml(input.title)}</text>` +
     `<text>${escapeXml(input.body)}</text>` +
@@ -225,6 +227,7 @@ export function buildToastXml(input: ToastXmlInput): string {
 export function toastLaunch(activationUrl: string): string | null {
   if (activationUrl.length === 0 || activationUrl.length > ACTIVATION_URL_MAX) return null
   if (hasInvalidXmlCharacter(activationUrl)) return null
+  if (activationUrl === 'dsh://open') return activationUrl
   let url: URL
   try {
     url = new URL(activationUrl)
@@ -453,8 +456,8 @@ class Win32ToastBackend implements NotificationBackend {
       return FAILURE_TEXT_INVALID
     }
     if (item.title.trim() === '' && item.body.trim() === '') return FAILURE_TEXT_EMPTY
-    const launch = toastLaunch(item.activationUrl)
-    if (launch === null) return FAILURE_ACTIVATION
+    const launch = item.activationUrl === null ? null : toastLaunch(item.activationUrl)
+    if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
     const xml = buildToastXml({ title: item.title, body: item.body, launch })
     if (!(await this.ensureRegistration())) {
       return this.disposed ? FAILURE_DISPOSED : FAILURE_REGISTRATION

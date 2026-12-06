@@ -48,6 +48,15 @@ export const Config = Schema.object({
     .default(false)
     .description('写入额外诊断日志；不会记录令牌或通知正文。')
     .volatile(),
+  api: Schema.boolean()
+    .default(true)
+    .description('允许其它插件通过 desktopNotify 服务推送通知。')
+    .volatile(),
+  // v2 rows kept hidden so an existing profile patch still passes the schema.
+  apiEnabled: Schema.boolean().default(true).hidden(),
+  ledPort: Schema.string().default('auto').hidden(),
+  ledBaud: Schema.number().default(115200).hidden(),
+  ledAttention: Schema.boolean().default(true).hidden(),
   types: Schema.array(
     Schema.object({
       kind: Schema.string().required(),
@@ -70,6 +79,8 @@ export interface PluginConfig {
   readonly native: boolean
   /** Extra diagnostic logging; never enables token logging. */
   readonly debug: boolean
+  /** Whether other plugins may push through the `desktopNotify` service. */
+  readonly api: boolean
   /** One complete, ordered row per known kind, read live from the settings. */
   readonly kindSettings: readonly KindSetting[]
 }
@@ -89,6 +100,11 @@ const ConfigSchema = z
     silence: z.enum(SILENCE_MODES).default('session'),
     native: z.boolean().default(true),
     debug: z.boolean().default(false),
+    api: z.boolean().default(true),
+    apiEnabled: z.boolean().optional(),
+    ledPort: z.string().optional(),
+    ledBaud: z.number().optional(),
+    ledAttention: z.boolean().optional(),
     // v2 keys remain accepted so an existing profile patch does not block a
     // load. Rows whose kind no longer exists are dropped by normalization.
     types: z.array(KindSettingSchema).optional(),
@@ -119,6 +135,7 @@ export function parseConfig(raw: unknown): PluginConfig {
     silence: unwrap(source.silence),
     native: unwrap(source.native),
     debug: unwrap(source.debug),
+    api: unwrap(source.api),
     types: unwrap(source.types),
   }
   const parsed = ConfigSchema.safeParse(initial)
@@ -134,6 +151,11 @@ export function parseConfig(raw: unknown): PluginConfig {
     return value === undefined ? fallback : (value as T)
   }
   const silence = (): SilenceMode => read('silence', parsed.data.silence)
+  const api = (): boolean => {
+    if (source.api !== undefined) return read('api', parsed.data.api)
+    if (source.apiEnabled !== undefined) return read('apiEnabled', parsed.data.api)
+    return parsed.data.api
+  }
   return {
     get browser() {
       return read('browser', parsed.data.browser)
@@ -146,6 +168,9 @@ export function parseConfig(raw: unknown): PluginConfig {
     },
     get debug() {
       return read('debug', parsed.data.debug)
+    },
+    get api() {
+      return api()
     },
     get kindSettings() {
       return normalizeKindSettings(read('types', parsed.data.types), silence())

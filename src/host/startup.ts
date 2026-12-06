@@ -30,6 +30,8 @@ export interface StartupReporter {
   start(): void
   /** NULL means the market check failed; omit the upgrade clause. */
   reportUpdatable(value: unknown): void
+  /** Cancel the pending update wait; a later timer must not notify. */
+  dispose(): void
 }
 
 /** Construction seams for the reporter. */
@@ -149,6 +151,7 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
   const settleMs = options.settleMs ?? 300
   let started = false
   let sent = false
+  let disposed = false
   let summary: StartupSummary | null = null
   let updatable: number | null = null
   let timer: NodeJS.Timeout | null = null
@@ -161,7 +164,7 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
   }
 
   const send = (): void => {
-    if (sent || summary === null) return
+    if (disposed || sent || summary === null) return
     sent = true
     clearTimer()
     const body = startupBody(summary, updatable)
@@ -227,7 +230,9 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
       }
       void (async () => {
         await settle()
+        if (disposed) return
         summary = await collect()
+        if (disposed) return
         if (summary === null) {
           options.logger.debug({}, 'startup.skipped')
           return
@@ -242,10 +247,14 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
       })()
     },
     reportUpdatable(value) {
-      if (sent) return
+      if (disposed || sent) return
       updatable =
         typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
       if (summary?.marketEnabled) send()
+    },
+    dispose() {
+      disposed = true
+      clearTimer()
     },
   }
 }

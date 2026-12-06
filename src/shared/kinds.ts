@@ -33,6 +33,18 @@ export const NOTIFICATION_KINDS = [
 /** One kind of notifying event. */
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]
 
+/**
+ * Kind used only by the external `desktopNotify` service.
+ *
+ * It is deliberately not in {@link NOTIFICATION_KINDS}: the plugin page offers
+ * one row per DSH event, and an external push is not a DSH event. The notifier
+ * still needs an intent kind for logging and for the one shared delivery path.
+ */
+export const EXTERNAL_KIND = 'external' as const
+
+/** The intent kind: a DSH event or one external push. */
+export type IntentKind = NotificationKind | typeof EXTERNAL_KIND
+
 /** One row of the per-kind configuration. */
 export interface KindSetting {
   readonly kind: NotificationKind

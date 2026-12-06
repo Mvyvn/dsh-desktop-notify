@@ -18,6 +18,7 @@ import {
   createLinuxDbusBackend,
   type DbusConnector,
   type DbusTransport,
+  resolveSessionBusAddress,
 } from '../../src/host/native/linux-notify.ts'
 
 const BUS_ADDRESS = 'unix:path=/run/user/1000/bus'
@@ -302,6 +303,20 @@ describe('D-Bus session bus address', () => {
       kind: 'path',
       name: '/run/user/1000/bus',
     })
+  })
+
+  it('falls back to XDG_RUNTIME_DIR and then /run/user/<uid>', () => {
+    expect(resolveSessionBusAddress({}, undefined)).toBeUndefined()
+    expect(
+      parseSessionBusAddress(resolveSessionBusAddress({ XDG_RUNTIME_DIR: '/run/user/7' }, 7)),
+    ).toEqual({ kind: 'path', name: '/run/user/7/bus' })
+    expect(parseSessionBusAddress(resolveSessionBusAddress({}, 1000))).toEqual({
+      kind: 'path',
+      name: '/run/user/1000/bus',
+    })
+    expect(
+      resolveSessionBusAddress({ DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/explicit' }, 1000),
+    ).toBe('unix:path=/tmp/explicit')
   })
 
   it('uses the first supported entry and skips other transports', () => {
@@ -741,6 +756,16 @@ describe('Linux D-Bus backend', () => {
     await expect(show).resolves.toEqual({ ok: true })
   })
 
+  it('omits the action for an item with no click target', async () => {
+    const h = createHarness()
+    const fake = await openReady(h)
+    const show = h.backend.show({ ...ITEM, activationUrl: null })
+    const notify = await fake.nextFrame()
+    expect(notify.body[5]).toEqual([])
+    fake.reply(notify, 'u', [43])
+    await expect(show).resolves.toEqual({ ok: true })
+  })
+
   it('invokes the activation callback once for the default action', async () => {
     const h = createHarness()
     const fake = await openReady(h)
@@ -934,27 +959,22 @@ describe('Linux D-Bus backend', () => {
     expect(h.addresses).toHaveLength(1)
   })
 
-  it('fails show after a bus drop without reconnecting, then reprobes once', async () => {
+  it('reconnects on the next show after a bus drop', async () => {
     const h = createHarness()
     const fake = await openReady(h)
     fake.emitClose()
 
-    await expect(h.backend.show(ITEM)).resolves.toEqual({
-      ok: false,
-      reason: 'bus-unavailable',
-    })
-    expect(h.addresses).toHaveLength(1)
-
-    const probe = h.backend.probe()
+    const show = h.backend.show(ITEM)
     const retry = await fakeAt(h, 1)
     await pumpHandshake(retry)
-    const capabilities = await retry.nextFrame()
-    retry.reply(capabilities, 'as', [[]])
-    await expect(probe).resolves.toBe(true)
+    const notify = await retry.nextFrame()
+    expect(notify.member).toBe('Notify')
+    retry.reply(notify, 'u', [42])
+    await expect(show).resolves.toEqual({ ok: true })
     expect(h.addresses).toHaveLength(2)
   })
 
-  it('closes the session on a malformed frame and allows a later probe to retry', async () => {
+  it('closes the session on a malformed frame and reconnects on the next show', async () => {
     const h = createHarness()
     const fake = await openReady(h)
     const hostile = Buffer.alloc(16)
@@ -965,17 +985,13 @@ describe('Linux D-Bus backend', () => {
     hostile.writeUInt32LE(0x7fffffff, 12)
     fake.emitData(hostile)
 
-    await expect(h.backend.show(ITEM)).resolves.toEqual({
-      ok: false,
-      reason: 'bus-unavailable',
-    })
-    expect(fake.closed).toBe(true)
-
-    const probe = h.backend.probe()
+    const show = h.backend.show(ITEM)
     const retry = await fakeAt(h, 1)
     await pumpHandshake(retry)
-    const capabilities = await retry.nextFrame()
-    retry.reply(capabilities, 'as', [[]])
-    await expect(probe).resolves.toBe(true)
+    const notify = await retry.nextFrame()
+    retry.reply(notify, 'u', [42])
+    await expect(show).resolves.toEqual({ ok: true })
+    expect(fake.closed).toBe(true)
+    expect(h.addresses).toHaveLength(2)
   })
 })

@@ -228,8 +228,11 @@ describe('settings form rendering', () => {
       tree,
       (element) => element.props['data-ddn-setting'] === 'browser',
     )
+    const apiSwitch = collect(tree, (element) => element.props['data-ddn-setting'] === 'api')
     const masterSwitch = collect(tree, (element) => element.props['data-ddn-setting'] === 'enabled')
     expect(browserSwitch).toHaveLength(1)
+    expect(apiSwitch).toHaveLength(1)
+    expect(apiSwitch[0]?.props['aria-checked']).toBe('true')
     expect(masterSwitch).toHaveLength(0)
 
     const startupSilence = collect(

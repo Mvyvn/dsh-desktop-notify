@@ -12,6 +12,7 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { NotifyApi } from '../shared/api.ts'
 import {
   ROUTES,
   type Runtime,
@@ -21,13 +22,14 @@ import {
 import type { ClickTarget } from '../shared/target.ts'
 import { PLUGIN_VERSION } from '../shared/version.ts'
 import { type Activator, createActivator } from './activator.ts'
+import { createNotifyApi } from './api.ts'
 import type { PluginConfig } from './config.ts'
-import { currentRuntime } from './desktop.ts'
+import { currentRuntime, runtimeFromProfile } from './desktop.ts'
 import type { HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
 import { createFirefoxPrefManager } from './firefox-pref.ts'
 import { createLauncher } from './launcher.ts'
-import { ClickLedger, targetKindOfDetail } from './ledger.ts'
+import { ClickLedger, type ClickRecord, targetKindOfDetail } from './ledger.ts'
 import { createSafeLogger } from './logger.ts'
 import { Metrics } from './metrics.ts'
 import type { NotificationBackend } from './native/backend.ts'
@@ -64,6 +66,7 @@ export interface Composition {
   readonly entry: EntryUrlCapture
   readonly activator: Activator
   readonly notifier: Notifier
+  readonly api: NotifyApi
   selfCheck(): SelfCheckSnapshot
   /** Await the one startup read the self-check needs, then report. */
   selfCheckReady(): Promise<SelfCheckSnapshot>
@@ -139,7 +142,8 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   const hub = new SseHub({ now })
   const metrics = new Metrics()
   const entry = new EntryUrlCapture(() => ctx.webServer.getOrigin())
-  const runtime = (): Runtime => currentRuntime(registry)
+  const profileRuntime = runtimeFromProfile(ctx.get('profileContext'))
+  const runtime = (): Runtime => profileRuntime ?? currentRuntime(registry)
   const launcher = createLauncher()
   const activator = createActivator({ registry, hub, entry, launcher, now, log: logger, runtime })
 
@@ -149,7 +153,12 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   // current value before showing anything.
   const backend: NotificationBackend | null = selectBackend({
     onActivate: (url) => {
-      void nativeActivation(url)
+      void nativeActivation(url).catch((error: unknown) => {
+        logger.warn(
+          { error: error instanceof Error ? error.name : 'unknown' },
+          'native.activation-failed',
+        )
+      })
     },
     onError: (reason) => {
       logger.warn({ reason }, 'native.error')
@@ -202,6 +211,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     runtime,
     origin: () => ctx.webServer.getOrigin(),
   })
+  const api = createNotifyApi({ config, notifier, now })
   const startupReporter = createStartupReporter({ ctx, notifier, logger })
 
   ctx.effect(
@@ -255,6 +265,11 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     }
   }
 
+  const recordClick = (row: ClickRecord): void => {
+    metrics.increment('clicks')
+    void ledger.record(row)
+  }
+
   const handlers: RouteHandlers = {
     status: createStatusHandler(snapshot),
     'firefox-pref': createFirefoxPrefHandler(createFirefoxPrefManager(), () =>
@@ -272,6 +287,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       limiter: clickLimiter,
       runtime,
       now,
+      recordClick,
     }),
     activate: createActivateHandler({
       token,
@@ -279,6 +295,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       limiter: activateLimiter,
       runtime,
       now,
+      recordClick,
     }),
     ack: createAckHandler({
       limiter: ackLimiter,
@@ -332,12 +349,14 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     entry,
     activator,
     notifier,
+    api,
     selfCheck: selfCheckFacts,
     selfCheckReady: async () => {
       await swAssetReady
       return selfCheckFacts()
     },
     dispose: async () => {
+      startupReporter.dispose()
       hub.closeAll('shutdown')
       entry.reset()
       await backend?.dispose()

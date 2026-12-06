@@ -45,6 +45,10 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 
 仅 Firefox on Windows 会显示「Firefox 兼容性设置」。「设置并重启」会把 `user_pref("alerts.useSystemBackend.windows.notificationserver.enabled", false)` 写入**默认 profile 的 `user.js`** 的标记块，再将 Firefox 关闭并用同一 profile 的 `-new-tab` 重新打开当前 DSH 页面；关闭失败或进程仍在时报告失败，由用户手动重启，不强杀。插件不修改其它偏好，也不接受客户端提供的路径。该设置只在 Windows 上提供，Linux 上的 Firefox 不读取这个偏好。该偏好只影响 Windows 的 Notification Server。在 Windows 上该值为 `true` 时，浏览器通知将被关闭并禁用。
 
+## 给其它插件调用（对外 API）
+
+插件注册进程内 Cordis 服务 `desktopNotify`，提供 `push`、`pushAlways`、`notify` 与四态点击目标。完整契约、类型、错误码与示例见 [API.md](docs/API.md)。
+
 ## 开发
 
 - 开发、测试与提交规则见 [CONTRIBUTING.md](docs/CONTRIBUTING.md)；

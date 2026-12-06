@@ -6,6 +6,7 @@ import { createActivator } from '../../src/host/activator.ts'
 import type { LoggerLike } from '../../src/host/dsh.ts'
 import { EntryUrlCapture } from '../../src/host/entry-url.ts'
 import type { Launcher } from '../../src/host/launcher.ts'
+import type { ClickRecord } from '../../src/host/ledger.ts'
 import { PageRegistry } from '../../src/host/page-registry.ts'
 import { createRateLimiter } from '../../src/host/rate-limit.ts'
 import { createActivateHandler } from '../../src/host/routes/activate.ts'
@@ -42,6 +43,7 @@ function clickSetup(runtime: Runtime = 'web') {
   const registry = new PageRegistry({ now: () => NOW })
   const hub = { sendNavigate: vi.fn(() => true) } as unknown as SseHub
   const entry = new EntryUrlCapture(() => ORIGIN)
+  const clicks: ClickRecord[] = []
   const handler = createClickHandler({
     token,
     registry,
@@ -51,8 +53,9 @@ function clickSetup(runtime: Runtime = 'web') {
     runtime: () => runtime,
     now: () => NOW,
     makeClickId: () => 'c_0123456789abcdef' as ClickId,
+    recordClick: (row) => clicks.push(row),
   })
-  return { token, registry, hub, handler }
+  return { token, registry, hub, handler, clicks }
 }
 
 describe('createClickHandler', () => {
@@ -64,6 +67,9 @@ describe('createClickHandler', () => {
     expect(response.statusCode).toBe(302)
     expect(response.headers.get('location')).toBe(`${ORIGIN}/#dsh-notify=session%3Asession-a`)
     expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(test.clicks).toMatchObject([
+      { clickId: 'c_0123456789abcdef', entry: 'http', result: 'navigated', targetKind: 'session' },
+    ])
   })
 
   it('returns the explanation page and delivers without a redirect when a page exists', async () => {
@@ -84,6 +90,9 @@ describe('createClickHandler', () => {
     expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
     expect(response.headers.has('location')).toBe(false)
     expect(test.hub.sendNavigate).toHaveBeenCalledTimes(1)
+    expect(test.clicks).toMatchObject([
+      { entry: 'http', result: 'navigated', targetKind: 'session', pageId: pageId },
+    ])
   })
 
   it('rejects a missing token, an expired token, and a desktop runtime', async () => {

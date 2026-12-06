@@ -38,6 +38,28 @@ const DEFAULT_ACTION = 'default'
 /** Label for the single notification action. */
 const ACTION_LABEL = '打开'
 
+/**
+ * Resolve the session bus address with the v2 fallbacks.
+ *
+ * The environment is authoritative when present. A missing
+ * `DBUS_SESSION_BUS_ADDRESS` is common under ssh, systemd user services, and
+ * minimal containers; `XDG_RUNTIME_DIR/bus` and `/run/user/<uid>/bus` are the
+ * conventional locations for the same per-user bus.
+ */
+export function resolveSessionBusAddress(
+  env: NodeJS.ProcessEnv = process.env,
+  uid: number | undefined = process.getuid?.(),
+): string | undefined {
+  const explicit = env.DBUS_SESSION_BUS_ADDRESS
+  if (typeof explicit === 'string' && explicit.trim() !== '') return explicit
+  const runtime = env.XDG_RUNTIME_DIR
+  if (typeof runtime === 'string' && runtime.trim() !== '') {
+    return `unix:path=${encodeURIComponent(`${runtime.replace(/\/+$/, '')}/bus`)}`
+  }
+  if (uid !== undefined) return `unix:path=${encodeURIComponent(`/run/user/${uid}/bus`)}`
+  return undefined
+}
+
 const DBUS_DESTINATION = 'org.freedesktop.DBus'
 const DBUS_PATH = '/org/freedesktop/DBus'
 const DBUS_INTERFACE = 'org.freedesktop.DBus'
@@ -207,7 +229,7 @@ class LinuxDbusBackend implements NotificationBackend {
   #setup: Promise<void> | null = null
 
   constructor(options: LinuxDbusBackendOptions) {
-    this.#address = parseSessionBusAddress(options.address ?? process.env.DBUS_SESSION_BUS_ADDRESS)
+    this.#address = parseSessionBusAddress(options.address ?? resolveSessionBusAddress())
     this.#connect = options.connect ?? connectUnixTransport
     this.#onActivate = options.onActivate ?? (() => {})
     this.#onError = options.onError ?? (() => {})
@@ -233,6 +255,15 @@ class LinuxDbusBackend implements NotificationBackend {
 
   async show(item: NotificationItem): Promise<BackendResult> {
     if (this.#state === 'disposed') return { ok: false, reason: 'disposed' }
+    if (this.#state === 'closed') {
+      // v2 reconnected on the next send instead of staying dead until reload.
+      // The setup promise is shared, so concurrent sends still create one bus.
+      try {
+        await this.#ensureReady()
+      } catch {
+        return { ok: false, reason: 'bus-unavailable' }
+      }
+    }
     if (this.#state !== 'ready') return { ok: false, reason: 'bus-unavailable' }
 
     let reply: DbusMessage
@@ -249,7 +280,7 @@ class LinuxDbusBackend implements NotificationBackend {
           '',
           dbusText(item.title),
           dbusText(item.body),
-          [DEFAULT_ACTION, ACTION_LABEL],
+          item.activationUrl === null ? [] : [DEFAULT_ACTION, ACTION_LABEL],
           [],
           -1,
         ],
@@ -268,7 +299,9 @@ class LinuxDbusBackend implements NotificationBackend {
     ) {
       return { ok: false, reason: 'notify-invalid-reply' }
     }
-    this.#rememberActivation(notificationId, item.activationUrl)
+    if (item.activationUrl !== null) {
+      this.#rememberActivation(notificationId, item.activationUrl)
+    }
     return { ok: true }
   }
 
@@ -570,7 +603,7 @@ class LinuxDbusBackend implements NotificationBackend {
       !Number.isInteger(notificationId) ||
       notificationId < 0 ||
       notificationId > 0xffffffff ||
-      action !== DEFAULT_ACTION
+      (action !== DEFAULT_ACTION && action !== ACTION_LABEL)
     ) {
       return
     }

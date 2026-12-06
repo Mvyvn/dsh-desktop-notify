@@ -145,10 +145,12 @@ describe('createActivator', () => {
     expect(test.launcher.open).not.toHaveBeenCalled()
   })
 
-  it('treats a stale page as absent', async () => {
+  it('delivers to a stale page while its stream is still attached', async () => {
     const test = setup()
     attachPage(test.registry, 'web', true)
     const outcome = await test.activator.activate(session, entry)
-    expect(outcome.kind).toBe('opened')
+    expect(outcome.kind).toBe('delivered')
+    expect(test.hub.sendNavigate).toHaveBeenCalledTimes(1)
+    expect(test.launcher.open).not.toHaveBeenCalled()
   })
 })
