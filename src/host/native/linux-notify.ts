@@ -44,11 +44,12 @@ const ACTION_LABEL = '打开'
  * The environment is authoritative when present. A missing
  * `DBUS_SESSION_BUS_ADDRESS` is common under ssh, systemd user services, and
  * minimal containers; `XDG_RUNTIME_DIR/bus` and `/run/user/<uid>/bus` are the
- * conventional locations for the same per-user bus.
+ * conventional locations for the same per-user bus. `null` for `uid` disables
+ * the process fallback when the caller already knows no user bus exists.
  */
 export function resolveSessionBusAddress(
   env: NodeJS.ProcessEnv = process.env,
-  uid: number | undefined = process.getuid?.(),
+  uid: number | null | undefined = process.getuid?.(),
 ): string | undefined {
   const explicit = env.DBUS_SESSION_BUS_ADDRESS
   if (typeof explicit === 'string' && explicit.trim() !== '') return explicit
@@ -56,7 +57,9 @@ export function resolveSessionBusAddress(
   if (typeof runtime === 'string' && runtime.trim() !== '') {
     return `unix:path=${encodeURIComponent(`${runtime.replace(/\/+$/, '')}/bus`)}`
   }
-  if (uid !== undefined) return `unix:path=${encodeURIComponent(`/run/user/${uid}/bus`)}`
+  if (uid !== undefined && uid !== null) {
+    return `unix:path=${encodeURIComponent(`/run/user/${uid}/bus`)}`
+  }
   return undefined
 }
 

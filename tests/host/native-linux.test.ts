@@ -306,7 +306,7 @@ describe('D-Bus session bus address', () => {
   })
 
   it('falls back to XDG_RUNTIME_DIR and then /run/user/<uid>', () => {
-    expect(resolveSessionBusAddress({}, undefined)).toBeUndefined()
+    expect(resolveSessionBusAddress({}, null)).toBeUndefined()
     expect(
       parseSessionBusAddress(resolveSessionBusAddress({ XDG_RUNTIME_DIR: '/run/user/7' }, 7)),
     ).toEqual({ kind: 'path', name: '/run/user/7/bus' })
@@ -614,9 +614,9 @@ describe('D-Bus wire codec', () => {
 
 describe('Linux D-Bus backend', () => {
   it('returns false without an address and never opens a transport', async () => {
-    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', '')
     let connects = 0
     const backend = createLinuxDbusBackend({
+      address: '',
       connect: () => {
         connects += 1
         throw new Error('must not connect')
