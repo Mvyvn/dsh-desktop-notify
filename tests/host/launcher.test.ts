@@ -30,12 +30,14 @@ describe('isLaunchableUrl', () => {
     expect(isLaunchableUrl('https://example.com/a')).toBe(true)
     expect(isLaunchableUrl('http://127.0.0.1:3080/')).toBe(true)
     expect(isLaunchableUrl('dsh://open')).toBe(true)
+    expect(isLaunchableUrl('dsh://open/')).toBe(true)
   })
 
   it('rejects other schemes, credentials, and malformed values', () => {
     expect(isLaunchableUrl('javascript:alert(1)')).toBe(false)
     expect(isLaunchableUrl('file:///etc/passwd')).toBe(false)
     expect(isLaunchableUrl('dsh://sessions/1')).toBe(false)
+    expect(isLaunchableUrl('dsh://open?target=1')).toBe(false)
     expect(isLaunchableUrl('https://user:pass@example.com/')).toBe(false)
     expect(isLaunchableUrl('not a url')).toBe(false)
   })

@@ -525,10 +525,13 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
         if (next === null) {
           const unavailable: FirefoxPrefSnapshot = {
             available: false,
+            writable: false,
+            local: true,
             profile: null,
             configured: false,
             managed: false,
             value: null,
+            reason: 'user-js-unreadable',
           }
           cachedFirefoxPref = unavailable
           setFirefox(unavailable)
@@ -574,9 +577,8 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
       typeof optimistic.native === 'boolean' ? optimistic.native : value.native !== false
     const debugOn = typeof optimistic.debug === 'boolean' ? optimistic.debug : value.debug === true
     const apiOn = typeof optimistic.api === 'boolean' ? optimistic.api : value.api !== false
-    const firefoxReady =
-      !isFirefoxOnWindows() || firefox === null || (firefox.available && firefox.configured)
-    const browserBlocked = permission !== 'granted' || !firefoxReady
+    const firefoxGate = firefox?.writable === true && firefox?.configured === false
+    const browserBlocked = permission !== 'granted' || firefoxGate
     const browserOn = browserConfiguredOn && !browserBlocked
     const channelTone = browserBlocked
       ? 'warn'
@@ -586,7 +588,9 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
           ? 'warn'
           : 'error'
     const channelLabel = browserBlocked
-      ? '权限不足，禁用浏览器通知'
+      ? permission !== 'granted'
+        ? '权限不足，禁用浏览器通知'
+        : 'Firefox 兼容性未完成，禁用浏览器通知'
       : browserOn && nativeOn
         ? '双通知管线运行正常'
         : browserOn
@@ -675,7 +679,7 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
       (incoming?.status === 'unavailable' ? '当前配置暂不可写，请稍后重试。' : null)
 
     const firefoxAction =
-      firefox?.available === true
+      firefox?.available === true && firefox.writable === true
         ? React.createElement(
             'button',
             {
@@ -705,6 +709,8 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
                       setFirefoxError('已写入，但自动重启 Firefox 失败，请手动重启。')
                     } else if (next.restart === 'unsupported') {
                       setFirefoxError('已写入，当前平台需手动重启 Firefox。')
+                    } else if (next.restart === 'no-profile') {
+                      setFirefoxError('未找到可用的 Firefox 配置，未重启。')
                     }
                   },
                   () => {
@@ -721,11 +727,19 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
     const firefoxStatus =
       firefox === null
         ? { label: '读取中…', tone: 'warn' as const }
-        : firefox.available
-          ? firefox.configured
-            ? { label: '已设置', tone: 'ok' as const }
-            : { label: '未设置', tone: 'warn' as const }
-          : { label: '未找到配置', tone: 'error' as const }
+        : firefox.reason === 'not-windows'
+          ? { label: '当前主机不是 Windows', tone: 'warn' as const }
+          : firefox.reason === 'remote'
+            ? { label: '浏览器与 DSH 不在同一设备', tone: 'warn' as const }
+            : firefox.reason === 'no-profile'
+              ? { label: '未找到默认配置', tone: 'warn' as const }
+              : firefox.reason === 'user-js-unreadable'
+                ? { label: '配置不可安全读取', tone: 'error' as const }
+                : firefox.available && firefox.writable
+                  ? firefox.configured
+                    ? { label: '已设置', tone: 'ok' as const }
+                    : { label: '未设置', tone: 'warn' as const }
+                  : { label: '不可用', tone: 'error' as const }
 
     return React.createElement(
       'div',
@@ -781,7 +795,7 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
             ),
           ),
         }),
-        isFirefoxOnWindows() && firefox !== null
+        isFirefoxOnWindows() && firefox !== null && firefox.reason !== 'not-windows'
           ? React.createElement(Row, {
               label: 'Firefox 兼容性设置',
               disabled: false,
@@ -789,7 +803,9 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
                 'div',
                 {
                   className: 'ddn-status',
-                  title: '写入 Firefox user.js，重启 Firefox 后生效。',
+                  title: firefox.writable
+                    ? '写入 Firefox user.js，重启 Firefox 后生效。'
+                    : '当前请求无法管理 Firefox 配置，详见状态说明。',
                 },
                 firefoxAction,
                 React.createElement('span', {

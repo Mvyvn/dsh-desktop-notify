@@ -76,6 +76,19 @@ describe('EntryUrlCapture', () => {
     capture.captureRequest(`${origin}/?token=request`)
     expect(capture.deepLink({ kind: 'none' })).toContain('token=event')
   })
+
+  it('lets the authoritative event replace a provisional request capture', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.captureRequest(`${origin}/?token=request`)
+    capture.capture(`${origin}/`, [{ label: 'event', url: `${origin}/?token=event`, open: true }])
+    expect(capture.deepLink({ kind: 'none' })).toContain('token=event')
+  })
+
+  it('accepts only a root GET as a provisional request capture', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.captureRequest(`${origin}/?token=post`, 'POST')
+    expect(capture.available).toBe(false)
+  })
   it('forgets the credential on reset', () => {
     const capture = new EntryUrlCapture(() => origin)
     capture.capture(`${origin}/`, [{ label: 'x', url: `${origin}/?token=x`, open: true }])

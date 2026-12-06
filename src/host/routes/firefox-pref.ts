@@ -7,9 +7,30 @@ import type { FirefoxPrefAction } from '../../shared/contract.ts'
 import type { PeerScope, WebRouteLike } from '../dsh.ts'
 import type { FirefoxPrefManager } from '../firefox-pref.ts'
 import { restartFirefox } from '../firefox-restart.ts'
-import { isJsonContentType, parseJson, readBoundedBody, sendJson, sendProblem } from './http.ts'
+import type { RateLimiter } from '../rate-limit.ts'
+import { remoteKey } from './admission.ts'
+import {
+  isJsonContentType,
+  isLoopbackRequest,
+  parseJson,
+  readBoundedBody,
+  sendJson,
+  sendProblem,
+} from './http.ts'
 
 const ACTIONS: readonly FirefoxPrefAction[] = ['status', 'set', 'revert']
+
+/** Body ceiling: action, restart flag, and a bounded reopen URL. */
+const BODY_MAX_BYTES = 4096
+
+/** Dependencies of the Firefox-preference route. */
+export interface FirefoxPrefRouteDeps {
+  readonly manager: FirefoxPrefManager
+  readonly origin: () => string
+  /** Optional shared limiter; absent in unit tests that call the handler alone. */
+  readonly limiter?: RateLimiter
+  readonly now?: () => number
+}
 
 function actionOf(value: unknown): FirefoxPrefAction | null {
   if (typeof value !== 'object' || value === null) return null
@@ -19,7 +40,13 @@ function actionOf(value: unknown): FirefoxPrefAction | null {
     : null
 }
 
-/** Accept only a same-origin HTTP(S) page the host may reopen. */
+/**
+ * Accept only a same-origin HTTP(S) page the host may reopen.
+ *
+ * The origin comes from the host webserver, never from a client-controlled
+ * `Origin` header. The DSH entry token is stripped even though the page already
+ * removes it before calling this route.
+ */
 function safeReopenUrl(value: unknown, origin: string): string | null {
   if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return null
   try {
@@ -27,6 +54,8 @@ function safeReopenUrl(value: unknown, origin: string): string | null {
     const url = new URL(value)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     if (url.origin !== base) return null
+    if (url.username !== '' || url.password !== '') return null
+    url.searchParams.delete('token')
     return url.href
   } catch {
     return null
@@ -34,20 +63,24 @@ function safeReopenUrl(value: unknown, origin: string): string | null {
 }
 
 /** Build the Firefox-preference handler. */
-export function createFirefoxPrefHandler(
-  manager: FirefoxPrefManager,
-  origin: () => string,
-): WebRouteLike['handler'] {
+export function createFirefoxPrefHandler(deps: FirefoxPrefRouteDeps): WebRouteLike['handler'] {
+  let busy = false
   return async (req, res, peer?: PeerScope) => {
     if (peer?.principal.kind !== 'owner') {
       sendProblem(res, 'forbidden', '仅本机所有者可修改 Firefox 配置。', '/dnotify/firefox-pref')
+      return
+    }
+    const decision = deps.limiter?.take(peer.id ?? remoteKey(req), deps.now?.() ?? Date.now())
+    if (decision !== undefined && !decision.allowed) {
+      res.setHeader('retry-after', String(decision.retryAfterSec))
+      sendProblem(res, 'rate-limited', 'Firefox 配置请求过于频繁。', '/dnotify/firefox-pref')
       return
     }
     if (!isJsonContentType(req)) {
       sendProblem(res, 'body-invalid', '请求体必须是 application/json。', '/dnotify/firefox-pref')
       return
     }
-    const body = await readBoundedBody(req, 512)
+    const body = await readBoundedBody(req, BODY_MAX_BYTES)
     if (!body.ok) {
       sendProblem(res, 'body-invalid', '请求体无法读取。', '/dnotify/firefox-pref')
       return
@@ -67,45 +100,65 @@ export function createFirefoxPrefHandler(
       )
       return
     }
+
+    const local = isLoopbackRequest(req)
     if (action === 'status') {
-      sendJson(res, 200, manager.status())
+      sendJson(res, 200, deps.manager.status({ local }))
       return
     }
 
-    const result = manager.apply(action)
-    if (result.error !== undefined) {
-      sendProblem(
-        res,
-        'internal',
-        '无法安全读取 Firefox user.js，未写入任何内容。',
-        '/dnotify/firefox-pref',
-      )
+    if (busy) {
+      sendProblem(res, 'server-busy', '已有 Firefox 配置操作正在进行。', '/dnotify/firefox-pref')
       return
     }
-    const wantsRestart =
-      typeof json.value === 'object' &&
-      json.value !== null &&
-      (json.value as { restart?: unknown }).restart === true
-    if (!wantsRestart) {
-      sendJson(res, 200, result.snapshot)
-      return
+    busy = true
+    try {
+      const result = deps.manager.apply(action, { local })
+      if (result.error !== undefined) {
+        sendProblem(
+          res,
+          'internal',
+          '无法安全读取或写入 Firefox user.js，未修改任何内容。',
+          '/dnotify/firefox-pref',
+        )
+        return
+      }
+      const wantsRestart =
+        typeof json.value === 'object' &&
+        json.value !== null &&
+        (json.value as { restart?: unknown }).restart === true
+      if (!wantsRestart) {
+        sendJson(res, 200, result.snapshot)
+        return
+      }
+      if (result.profilePath === null) {
+        sendJson(res, 200, {
+          ...result.snapshot,
+          restart: result.snapshot.reason === 'no-profile' ? 'no-profile' : 'failed',
+        })
+        return
+      }
+      const rawReopen =
+        typeof json.value === 'object' && json.value !== null
+          ? (json.value as { reopenUrl?: unknown }).reopenUrl
+          : undefined
+      let reopenUrl: string | null = null
+      try {
+        reopenUrl = safeReopenUrl(rawReopen, deps.origin())
+      } catch {
+        reopenUrl = null
+      }
+      const restarted = await restartFirefox(result.profilePath, reopenUrl ?? undefined)
+      sendJson(res, 200, {
+        ...result.snapshot,
+        restart: restarted.ok
+          ? 'ok'
+          : restarted.reason === 'unsupported'
+            ? 'unsupported'
+            : 'failed',
+      })
+    } finally {
+      busy = false
     }
-    if (result.profilePath === null) {
-      sendJson(res, 200, { ...result.snapshot, restart: 'unsupported' })
-      return
-    }
-    const rawReopen =
-      typeof json.value === 'object' && json.value !== null
-        ? (json.value as { reopenUrl?: unknown }).reopenUrl
-        : undefined
-    const headerOrigin = req.headers.origin
-    const requestOrigin =
-      typeof headerOrigin === 'string' && headerOrigin.length > 0 ? headerOrigin : origin()
-    const reopenUrl = safeReopenUrl(rawReopen, requestOrigin)
-    const restarted = await restartFirefox(result.profilePath, reopenUrl ?? undefined)
-    sendJson(res, 200, {
-      ...result.snapshot,
-      restart: restarted.ok ? 'ok' : restarted.reason === 'unsupported' ? 'unsupported' : 'failed',
-    })
   }
 }

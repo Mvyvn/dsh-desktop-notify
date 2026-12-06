@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClientContext } from '../../src/client/dsh-ctx.ts'
-import { deepLinkFor, openTarget } from '../../src/client/navigate.ts'
+import { openTarget } from '../../src/client/navigate.ts'
 import {
   type NotificationRegistration,
   type ShowNotificationOptions,
@@ -308,32 +308,6 @@ describe('notification click orchestration', () => {
       handleNotificationClick(harness.port, clickEvent(clickData('c_000000000000000b')).event),
     ).resolves.toBeUndefined()
     expect(harness.opened).toHaveLength(1)
-  })
-})
-
-describe('deep link encoding', () => {
-  it('given a session target then the wire form is percent-encoded once in the fragment', () => {
-    expect(deepLinkFor(ORIGIN, { kind: 'session', sessionId: 'abc-1' })).toBe(
-      'http://127.0.0.1:3080/#dsh-notify=session%3Aabc-1',
-    )
-  })
-
-  it('given a page target then the fragment carries the page wire form', () => {
-    expect(deepLinkFor(ORIGIN, { kind: 'page', page: 'plugins' })).toBe(
-      'http://127.0.0.1:3080/#dsh-notify=page%3Aplugins',
-    )
-  })
-
-  it('given a url target then its percent-encoding is encoded again for the fragment', () => {
-    expect(deepLinkFor(ORIGIN, { kind: 'url', url: 'https://example.com/' })).toBe(
-      'http://127.0.0.1:3080/#dsh-notify=url%3Ahttps%253A%252F%252Fexample.com%252F',
-    )
-  })
-
-  it('given an origin with a trailing slash then the link keeps a single slash', () => {
-    expect(deepLinkFor(`${ORIGIN}/`, { kind: 'page', page: 'plugins' })).toBe(
-      'http://127.0.0.1:3080/#dsh-notify=page%3Aplugins',
-    )
   })
 })
 

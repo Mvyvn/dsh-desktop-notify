@@ -70,9 +70,9 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 ## 点击与鉴权
 
 - `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众与过期时间。
-- `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。该行只在 Firefox on Windows 显示，Linux Firefox 不读取这个 Windows 专用偏好。Windows 上用 `CloseMainWindow()` 请求 Firefox 正常关闭，等待进程退出后用同一 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；关闭失败或进程仍在时报告失败，不强杀。其它平台只写文件，需手动重启。
+- `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。`set` 写入 `false`，`revert` 删除标记块。该行只在 Firefox on Windows 显示，且只对与宿主同机的请求可写：非回环来源或带 `X-Forwarded-For` 的请求按远程处理，不写宿主文件、不重启宿主 Firefox。Windows 上用 `CloseMainWindow()` 请求一个 Firefox 窗口进程正常关闭，等待该进程退出后用同一 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；关闭失败、仍有窗口或进程、多个实例时报告失败，不强杀。其它平台不扫描 profile。`user.js` 不存在时创建，profile 目录不存在时不猜路径；超过读取上限、符号链接或不可读时拒绝写入。
 - `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。
-- 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。权限或 Firefox 兼容性未完成时，插件页关闭并禁用浏览器开关；主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
+- 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。只有宿主能确认的本地 Firefox profile 仍需要兼容性偏好时，才关闭浏览器开关；远程浏览器、未找到 profile 或 `user.js` 不可读只显示提示，不冒充“已确认”。权限未授权时主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
 - 数据路由要求 DSH Peer，并校验自定义请求头与同源来源。
 - 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。
 - Web 无页面点击必须先取得 DSH 的已认证入口，再附加目标深链；没有入口时降级并记录。

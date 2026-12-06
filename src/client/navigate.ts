@@ -10,8 +10,6 @@
  */
 
 import type { BuiltinPage, ClickTarget } from '../shared/target.ts'
-import { encodeTarget } from '../shared/target.ts'
-import { DEEP_LINK_KEY } from './deeplink.ts'
 import { type ClientContext, serviceOf, type UiWorkspaceLike } from './dsh-ctx.ts'
 
 /** `ctx.pluginNavigation` face of DSH 0.2.2's plugin manager. */
@@ -39,18 +37,6 @@ export type NavigateOutcome =
 
 const WORKSPACE_SERVICE = 'uiWorkspace'
 const PLUGIN_NAVIGATION_SERVICE = 'pluginNavigation'
-
-/**
- * Build the hash form of a target.
- *
- * The wire form is percent-encoded once more than the fragment itself so the
- * page's `URLSearchParams` decode yields the exact wire string
- * `shared/target.ts` understands. The host builds the same link when it signs
- * a delivery; this is the page-side copy for links the browser must own.
- */
-export function deepLinkFor(origin: string, target: ClickTarget): string {
-  return `${origin.replace(/\/+$/, '')}/#${DEEP_LINK_KEY}=${encodeURIComponent(encodeTarget(target))}`
-}
 
 /** Execute one target; `none` is a no-op success. */
 export function openTarget(ctx: ClientContext, target: ClickTarget): NavigateOutcome {

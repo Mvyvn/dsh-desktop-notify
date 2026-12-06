@@ -212,6 +212,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     origin: () => ctx.webServer.getOrigin(),
   })
   const api = createNotifyApi({ config, notifier, now })
+  let disposed = false
   const startupReporter = createStartupReporter({ ctx, notifier, logger })
 
   ctx.effect(
@@ -226,7 +227,10 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       ctx.on('webserver/request', (req, _res, next) => {
         try {
           if (typeof req.url === 'string') {
-            entry.captureRequest(`${ctx.webServer.getOrigin()}${req.url}`)
+            entry.captureRequest(
+              `${ctx.webServer.getOrigin()}${req.url}`,
+              typeof req.method === 'string' ? req.method : undefined,
+            )
           }
         } catch {
           // The listener runs before the network reply; a malformed URL is
@@ -241,6 +245,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   const ackLimiter = createRateLimiter({ windowMs: 60_000, limit: 120 })
   const clickLimiter = createRateLimiter({ windowMs: 60_000, limit: 30 })
   const activateLimiter = createRateLimiter({ windowMs: 60_000, limit: 30 })
+  const firefoxLimiter = createRateLimiter({ windowMs: 60_000, limit: 12 })
 
   const snapshot = (): StatusSnapshot => {
     const pages = registry.snapshot()
@@ -272,9 +277,12 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
 
   const handlers: RouteHandlers = {
     status: createStatusHandler(snapshot),
-    'firefox-pref': createFirefoxPrefHandler(createFirefoxPrefManager(), () =>
-      ctx.webServer.getOrigin(),
-    ),
+    'firefox-pref': createFirefoxPrefHandler({
+      manager: createFirefoxPrefManager(),
+      origin: () => ctx.webServer.getOrigin(),
+      limiter: firefoxLimiter,
+      now,
+    }),
     'startup-report': createStartupReportHandler(startupReporter),
     sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub),
@@ -328,7 +336,11 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       entryUrl: entry.available,
     })
   }
-  registerRoutes(ctx, { handlers, logger })
+  registerRoutes(ctx, {
+    handlers,
+    logger,
+    origin: () => ctx.webServer.getOrigin(),
+  })
   startSessions(ctx, notifier, logger)
   startupReporter.start()
 
@@ -356,6 +368,9 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       return selfCheckFacts()
     },
     dispose: async () => {
+      if (disposed) return
+      disposed = true
+      api.close()
       startupReporter.dispose()
       hub.closeAll('shutdown')
       entry.reset()

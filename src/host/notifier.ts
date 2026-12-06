@@ -162,11 +162,11 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     intent: NotificationIntent,
     item: NotificationItem,
     backend: NotificationBackend,
-  ): Promise<void> => {
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> => {
     if (!(await deps.native.ensureAvailable())) {
       deps.metrics.increment('dropped')
       deps.log.warn({ reason: 'unavailable' }, 'delivery.native-disabled')
-      return
+      return { ok: false, reason: 'unavailable' }
     }
     const result = await backend.show(item)
     if (!result.ok) {
@@ -175,7 +175,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         { deliveryId: item.deliveryId, reason: result.reason },
         'delivery.native-failed',
       )
-      return
+      return { ok: false, reason: result.reason }
     }
     deps.metrics.increment('deliveries')
     deps.metrics.increment('native')
@@ -183,6 +183,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       { deliveryId: item.deliveryId, backend: backend.kind, kind: intent.kind },
       'delivery.native',
     )
+    return { ok: true }
   }
 
   return {
@@ -254,12 +255,6 @@ export function createNotifier(deps: NotifierDeps): Notifier {
         deps.log.warn({ reason: 'backend-missing' }, 'delivery.native-disabled')
         return { lane: 'native', delivered: false, reason: 'backend-missing' }
       }
-      if (!(await deps.native.ensureAvailable())) {
-        deps.metrics.increment('dropped')
-        deps.log.warn({ reason: 'unavailable' }, 'delivery.native-disabled')
-        return { lane: 'native', delivered: false, reason: 'unavailable' }
-      }
-
       let activationUrl: string | null = null
       if (intent.target.kind !== 'none') {
         try {
@@ -272,22 +267,10 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       }
 
       const item = nativeItem(intent, prepared, activationUrl)
-      const result = await backend.show(item)
-      if (!result.ok) {
-        deps.metrics.increment('dropped')
-        deps.log.warn(
-          { deliveryId: prepared.deliveryId, reason: result.reason },
-          'delivery.native-failed',
-        )
-        return { lane: 'native', delivered: false, reason: result.reason }
-      }
-      deps.metrics.increment('deliveries')
-      deps.metrics.increment('native')
-      deps.log.info(
-        { deliveryId: prepared.deliveryId, backend: backend.kind, kind: intent.kind },
-        'delivery.native',
-      )
-      return { lane: 'native', delivered: true }
+      const shown = await showNative(intent, item, backend)
+      return shown.ok
+        ? { lane: 'native', delivered: true }
+        : { lane: 'native', delivered: false, reason: shown.reason }
     },
 
     enqueue(intent, options) {

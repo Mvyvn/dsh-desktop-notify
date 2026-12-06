@@ -29,24 +29,41 @@ export function isFirefoxOnWindows(): boolean {
   return isFirefox() && isWindows()
 }
 
+const PREF_REASONS = ['not-windows', 'remote', 'no-profile', 'user-js-unreadable'] as const
+
 function snapshotOf(value: unknown): FirefoxPrefSnapshot | null {
   if (typeof value !== 'object' || value === null) return null
   const record = value as Record<string, unknown>
   if (typeof record.available !== 'boolean') return null
+  if (typeof record.writable !== 'boolean' || typeof record.local !== 'boolean') return null
   if (typeof record.configured !== 'boolean' || typeof record.managed !== 'boolean') return null
   const profile = typeof record.profile === 'string' ? record.profile : null
   const rawValue = record.value
   const rawBool = typeof rawValue === 'boolean' ? rawValue : null
+  const rawReason = record.reason
+  const reason =
+    rawReason === null
+      ? null
+      : typeof rawReason === 'string' && (PREF_REASONS as readonly string[]).includes(rawReason)
+        ? (rawReason as FirefoxPrefSnapshot['reason'])
+        : undefined
+  if (reason === undefined) return null
   const restart =
-    record.restart === 'ok' || record.restart === 'failed' || record.restart === 'unsupported'
+    record.restart === 'ok' ||
+    record.restart === 'failed' ||
+    record.restart === 'unsupported' ||
+    record.restart === 'no-profile'
       ? record.restart
       : undefined
   return {
     available: record.available,
+    writable: record.writable,
+    local: record.local,
     profile,
     configured: record.configured,
     managed: record.managed,
     value: rawBool,
+    reason,
     ...(restart === undefined ? {} : { restart }),
   }
 }

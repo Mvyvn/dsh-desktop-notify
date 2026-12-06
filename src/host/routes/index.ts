@@ -21,6 +21,8 @@ export type RouteHandlers = Partial<Record<Exclude<RouteId, 'fallback'>, WebRout
 export interface RegisterRoutesDeps {
   readonly handlers: RouteHandlers
   readonly logger: LoggerLike
+  /** Current public webserver origin, when it can be read. */
+  readonly origin?: () => string
 }
 
 function methodOf(spec: RouteSpec): string | null {
@@ -32,6 +34,7 @@ function guard(
   spec: RouteSpec,
   handler: WebRouteLike['handler'],
   logger: LoggerLike,
+  origin: (() => string) | undefined,
 ): WebRouteLike['handler'] {
   const method = methodOf(spec)
   return async (req: IncomingMessage, res: ServerResponse, peer?: PeerScope) => {
@@ -39,9 +42,17 @@ function guard(
       sendMethodNotAllowed(res, method)
       return
     }
-    if (spec.auth === 'required' && !isSameOrigin(req)) {
-      sendProblem(res, 'origin-mismatch', '请求来源与当前实例不一致。', spec.path)
-      return
+    if (spec.auth === 'required') {
+      let allowedOrigin: string | undefined
+      try {
+        allowedOrigin = origin?.()
+      } catch {
+        allowedOrigin = undefined
+      }
+      if (!isSameOrigin(req, allowedOrigin)) {
+        sendProblem(res, 'origin-mismatch', '请求来源与当前实例不一致。', spec.path)
+        return
+      }
     }
     if (spec.clientHeader && !hasClientHeader(req)) {
       sendProblem(res, 'client-header-required', '数据路由要求 X-DDN-Client: 1。', spec.path)
@@ -82,7 +93,7 @@ export function registerRoutes(ctx: HostContext, deps: RegisterRoutesDeps): void
             kind: spec.kind,
             path: spec.path,
             auth: spec.auth,
-            handler: guard(spec, handler, deps.logger),
+            handler: guard(spec, handler, deps.logger, deps.origin),
           }),
         )
       }

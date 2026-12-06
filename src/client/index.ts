@@ -166,7 +166,10 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
 
   if (runtime === 'web' && isFirefoxOnWindows()) {
     void readFirefoxPref().then((snapshot) => {
-      browserReady = snapshot === null ? true : snapshot.configured
+      // Only a same-machine profile that the host can actually manage may
+      // gate the browser lane. A remote browser or an unreadable local
+      // profile is a manual limitation, not a reason to disable notifications.
+      browserReady = snapshot === null ? true : !(snapshot.writable && !snapshot.configured)
       reportNow()
     })
   }

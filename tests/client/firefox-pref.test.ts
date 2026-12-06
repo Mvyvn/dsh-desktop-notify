@@ -45,10 +45,13 @@ describe('Firefox preference client', () => {
   it('reads and writes through the host route', async () => {
     const snapshot = {
       available: true,
+      writable: true,
+      local: true,
       profile: 'default',
       configured: true,
       managed: false,
       value: false,
+      reason: null,
     }
     const fetchMock = vi.fn(async () => ({
       ok: true,

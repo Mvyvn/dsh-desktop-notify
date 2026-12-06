@@ -2,7 +2,11 @@
 // Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
 
 import { describe, expect, it } from 'vitest'
-import { restartFirefox } from '../../src/host/firefox-restart.ts'
+import {
+  firefoxLaunchArgs,
+  parseRestartOutput,
+  restartFirefox,
+} from '../../src/host/firefox-restart.ts'
 
 describe('restartFirefox', () => {
   it('reports unsupported platforms without spawning a process', async () => {
@@ -14,5 +18,32 @@ describe('restartFirefox', () => {
       ok: false,
       reason: 'unsupported',
     })
+  })
+
+  it('parses the helper trailer even when PowerShell exits non-zero', () => {
+    expect(parseRestartOutput('noise\nDDN {"status":"no-window"}\n')).toEqual({
+      status: 'no-window',
+    })
+    expect(parseRestartOutput('DDN {"status":"still-running"}')).toEqual({
+      status: 'still-running',
+    })
+    expect(
+      parseRestartOutput('DDN {"status":"closed","exe":"C:\\\\Firefox\\\\firefox.exe"}'),
+    ).toEqual({
+      status: 'closed',
+      exe: 'C:\\Firefox\\firefox.exe',
+    })
+    expect(parseRestartOutput('DDN {"status":"closed"}')).toEqual({ status: 'no-exe' })
+    expect(parseRestartOutput('garbage')).toBeNull()
+  })
+
+  it('passes profile and reopen URL as separate argv entries', () => {
+    expect(firefoxLaunchArgs('C:\\Users\\A B\\profile', 'https://example.test/?a=1')).toEqual([
+      '-profile',
+      'C:\\Users\\A B\\profile',
+      '-new-tab',
+      'https://example.test/?a=1',
+    ])
+    expect(firefoxLaunchArgs('/tmp/profile')).toEqual(['-profile', '/tmp/profile'])
   })
 })

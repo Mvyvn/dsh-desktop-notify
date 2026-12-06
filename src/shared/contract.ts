@@ -373,15 +373,24 @@ export interface NotificationContext {
 /** Actions the plugin page may ask the host to perform on the Firefox profile. */
 export type FirefoxPrefAction = 'status' | 'set' | 'revert'
 
+/** Why the host cannot manage the Firefox preference for this request. */
+export type FirefoxPrefReason = 'not-windows' | 'remote' | 'no-profile' | 'user-js-unreadable'
+
 /** One Firefox profile's notification-backend preference state. */
 export interface FirefoxPrefSnapshot {
   readonly available: boolean
+  /** True only when the host can read and replace `user.js` for this request. */
+  readonly writable: boolean
+  /** True when the browser and the DSH host are on the same machine. */
+  readonly local: boolean
   readonly profile: string | null
   readonly configured: boolean
   readonly managed: boolean
   readonly value: boolean | null
+  /** Why the preference cannot be managed; null when `writable` is true. */
+  readonly reason: FirefoxPrefReason | null
   /** Present only when the request asked the host to restart Firefox. */
-  readonly restart?: 'ok' | 'failed' | 'unsupported'
+  readonly restart?: 'ok' | 'failed' | 'unsupported' | 'no-profile'
 }
 
 /** One target a notification can open. */

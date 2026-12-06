@@ -37,6 +37,7 @@ export function buildDeepLink(base: string, target: ClickTarget): string {
 /** Capture and reuse the process entry URL. */
 export class EntryUrlCapture {
   private captured: string | undefined
+  private source: 'event' | 'request' | undefined
   private readonly origin: () => string
 
   /** @param origin - current server origin; may throw before the listener binds. */
@@ -46,7 +47,7 @@ export class EntryUrlCapture {
 
   /** Keep the first same-origin entry published for this server. */
   capture(baseUrl: string, entries: readonly EntryUrl[]): void {
-    if (this.captured !== undefined) return
+    if (this.source === 'event') return
     let baseOrigin: string
     try {
       baseOrigin = new URL(baseUrl).origin
@@ -63,6 +64,7 @@ export class EntryUrlCapture {
       if (parsed.origin !== baseOrigin) continue
       if (parsed.username !== '' || parsed.password !== '') continue
       this.captured = entry.url
+      this.source = 'event'
       return
     }
   }
@@ -71,11 +73,12 @@ export class EntryUrlCapture {
    * Keep the credential from the browser's root-token exchange.
    *
    * This is the fallback for a plugin activated after the web app published
-   * its entry URL. Only a root request carrying the process token qualifies;
-   * ordinary page traffic and non-root paths are ignored.
+   * its entry URL. Only a root GET carrying the process token qualifies;
+   * ordinary page traffic and non-root paths are ignored. The authoritative
+   * `webserver/entry-url` event may still replace this provisional value.
    */
-  captureRequest(raw: string): void {
-    if (this.captured !== undefined) return
+  captureRequest(raw: string, method: string | undefined = 'GET'): void {
+    if (this.source !== undefined || method !== 'GET') return
     let url: URL
     try {
       url = new URL(raw)
@@ -86,6 +89,7 @@ export class EntryUrlCapture {
     if (url.pathname !== '/' || !url.searchParams.has('token')) return
     if (url.username !== '' || url.password !== '') return
     this.captured = url.toString()
+    this.source = 'request'
   }
 
   /** Whether a credential-bearing entry is held. */
@@ -102,5 +106,6 @@ export class EntryUrlCapture {
   /** Drop the captured credential, for disposal and tests. */
   reset(): void {
     this.captured = undefined
+    this.source = undefined
   }
 }
