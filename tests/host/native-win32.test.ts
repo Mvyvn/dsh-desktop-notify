@@ -419,6 +419,57 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
+  it('caps concurrent helpers and reports an overloaded show', async () => {
+    const os = createFakeOs()
+    let running = 0
+    let peak = 0
+    const gated: Win32ProcessRunner = {
+      async run(request, signal) {
+        if (request.args[0] === 'add' || request.args[0] === 'query') {
+          return os.runner.run(request, signal)
+        }
+        running += 1
+        peak = Math.max(peak, running)
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5)
+        })
+        running -= 1
+        return { kind: 'ok', code: 0, stdout: 'shown' }
+      },
+    }
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: gated })
+    const results = await Promise.all(Array.from({ length: 12 }, () => backend.show(item())))
+    expect(peak).toBeLessThanOrEqual(3)
+    expect(results.filter((result) => result.ok)).toHaveLength(11)
+    expect(results.filter((result) => result.reason === 'toast-overloaded')).toHaveLength(1)
+    await backend.dispose()
+  })
+
+  it('does not retry a failed registration on every show', async () => {
+    const os = createFakeOs({ failAdds: true })
+    let clock = NOW
+    const backend = createWin32ToastBackend({
+      platform: 'win32',
+      processes: os.runner,
+      now: () => clock,
+    })
+    await expect(backend.probe()).resolves.toBe(false)
+    const afterProbe = os.requests.length
+    await expect(backend.show(item())).resolves.toEqual({
+      ok: false,
+      reason: 'registration-failed',
+    })
+    expect(os.requests).toHaveLength(afterProbe)
+    // After the window, one show may try again (and fail again).
+    clock += 31_000
+    await expect(backend.show(item())).resolves.toEqual({
+      ok: false,
+      reason: 'registration-failed',
+    })
+    expect(os.requests.length).toBeGreaterThan(afterProbe)
+    await backend.dispose()
+  })
+
   it('clears the toast history only after a toast of this process', async () => {
     const os = createFakeOs()
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })

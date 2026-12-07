@@ -27,6 +27,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ROUTE_PREFIX } from '../../shared/contract.ts'
 import type { BackendResult, NotificationBackend, NotificationItem } from './backend.ts'
+import { ProcessPool } from './process-pool.ts'
 
 /** HKCU key that gives the unpackaged process a display identity. */
 const APP_ID = 'DSH'
@@ -53,6 +54,22 @@ const ACTIVATION_URL_MAX = 2048
 
 /** Every child process gets a timeout; a stuck COM call must not accumulate. */
 const PROCESS_TIMEOUT_MS = 10_000
+
+/**
+ * Toast shows are the only unbounded process source: one PowerShell each, any
+ * number of callers. Three concurrent helpers keep the peak bounded without
+ * serializing a normal burst.
+ */
+const TOAST_CONCURRENCY = 3
+
+/** How many shows may wait for a slot; more than this is refused at once. */
+const TOAST_QUEUE_DEPTH = 8
+
+/** A show that could not start within this window is stale and is dropped. */
+const TOAST_QUEUE_WAIT_MS = 5_000
+
+/** A failed registration is not retried on every show; it costs four `reg.exe` runs. */
+const REGISTRATION_RETRY_MS = 30_000
 
 /** Registry reads and writes are local and cheap; still bounded. */
 const REGISTRY_TIMEOUT_MS = 5_000
@@ -143,7 +160,7 @@ export interface ProcessRequest {
 }
 
 /** Final state of one child process. */
-export type ProcessOutcomeKind = 'ok' | 'exit' | 'timeout' | 'cancelled' | 'error'
+export type ProcessOutcomeKind = 'ok' | 'exit' | 'timeout' | 'cancelled' | 'error' | 'overloaded'
 
 /** Result of one child process, without stderr (it may quote user text). */
 export interface ProcessOutcome {
@@ -164,6 +181,8 @@ export interface Win32ToastOptions {
   readonly platform?: NodeJS.Platform
   /** Defaults to a `spawn`-based runner with a hard timeout. */
   readonly processes?: Win32ProcessRunner
+  /** Defaults to `Date.now`; only the registration retry window reads it. */
+  readonly now?: () => number
 }
 
 const FAILURE_TEXT_INVALID = { ok: false, reason: 'text-invalid' } as const
@@ -425,6 +444,12 @@ class Win32ToastBackend implements NotificationBackend {
 
   private readonly platform: NodeJS.Platform
   private readonly runner: Win32ProcessRunner
+  private readonly now: () => number
+  private readonly pool = new ProcessPool({
+    maxActive: TOAST_CONCURRENCY,
+    maxQueued: TOAST_QUEUE_DEPTH,
+    queueWaitMs: TOAST_QUEUE_WAIT_MS,
+  })
   private readonly powershellPath = resolveSystemExecutable(
     'powershell.exe',
     'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
@@ -433,6 +458,8 @@ class Win32ToastBackend implements NotificationBackend {
 
   private registered = false
   private registration: Promise<boolean> | undefined
+  /** When the last registration attempt failed; a retry waits out the window. */
+  private registrationFailedAt = 0
   private probeSucceeded = false
   /** Whether this process put at least one toast into the history. */
   private shownAny = false
@@ -449,6 +476,7 @@ class Win32ToastBackend implements NotificationBackend {
   constructor(options: Win32ToastOptions) {
     this.platform = options.platform ?? process.platform
     this.runner = options.processes ?? createSpawnRunner()
+    this.now = options.now ?? Date.now
   }
 
   /**
@@ -500,7 +528,7 @@ class Win32ToastBackend implements NotificationBackend {
     const tag = toastTag(item.tag, item.deliveryId)
     const args = [...POWERSHELL_FLAGS, '-File', helper, '-Aumid', APP_ID]
     if (tag !== '') args.push('-Tag', tag)
-    const outcome = await this.runProcess({
+    const outcome = await this.runShowProcess({
       file: this.powershellPath,
       args,
       stdin: xml,
@@ -541,6 +569,9 @@ class Win32ToastBackend implements NotificationBackend {
 
   private async disposeOnce(): Promise<void> {
     this.disposed = true
+    // Waiting shows are refused first: a slot that frees after this point must
+    // not start a helper the process is about to abandon.
+    this.pool.close()
     for (const controller of this.active) controller.abort()
     await Promise.all([...this.pending])
     await this.removeHelper()
@@ -562,9 +593,24 @@ class Win32ToastBackend implements NotificationBackend {
 
   private async ensureRegistration(): Promise<boolean> {
     if (this.registered) return true
-    this.registration ??= this.register().finally(() => {
-      this.registration = undefined
-    })
+    // A broken registry is not retried on every show: one failed attempt costs
+    // four synchronous `reg.exe` runs, and a caller in a loop would spawn them
+    // without bound. The window is short enough that a manual registry fix is
+    // picked up without a restart.
+    if (
+      this.registrationFailedAt !== 0 &&
+      this.now() - this.registrationFailedAt < REGISTRATION_RETRY_MS
+    ) {
+      return false
+    }
+    this.registration ??= this.register()
+      .then((ok) => {
+        if (!ok) this.registrationFailedAt = this.now()
+        return ok
+      })
+      .finally(() => {
+        this.registration = undefined
+      })
     return this.registration
   }
 
@@ -671,6 +717,19 @@ class Win32ToastBackend implements NotificationBackend {
       this.active.delete(controller)
       this.pending.delete(settled)
     }
+  }
+
+  /**
+   * Run one toast helper through the concurrency gate.
+   *
+   * Registry reads, the probe and the shutdown clear stay outside: they are
+   * one-shot per process, and a probe queued behind a full show queue could
+   * deadlock the first notification.
+   */
+  private async runShowProcess(request: ProcessRequest): Promise<ProcessOutcome> {
+    const result = await this.pool.run(() => this.runProcess(request))
+    if (result.kind === 'ran') return result.value
+    return { kind: 'overloaded', code: null, stdout: '' }
   }
 }
 
