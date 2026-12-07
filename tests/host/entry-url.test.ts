@@ -74,6 +74,23 @@ describe('EntryUrlCapture', () => {
     expect(capture.deepLink({ kind: 'none' })).not.toContain('token=garbage')
   })
 
+  it('ignores a root-token request that already carries the DSH session', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    // DSH redirects such a request too, but it mints no new session, so the
+    // URL would not authenticate a browser that still needs the cookie.
+    expect(
+      capture.captureRequest(`${origin}/?token=garbage`, 'GET', 'dsh-auth-abc123=xyz'),
+    ).toBeNull()
+    expect(capture.available).toBe(false)
+  })
+
+  it('still accepts a root-token request with unrelated cookies', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    expect(capture.captureRequest(`${origin}/?token=real`, 'GET', 'theme=dark; other=1')).toBe(
+      `${origin}/?token=real`,
+    )
+  })
+
   it('promotes only 2xx and 3xx answers', () => {
     for (const status of [199, 200, 204, 301, 304, 399]) {
       const capture = new EntryUrlCapture(() => origin)

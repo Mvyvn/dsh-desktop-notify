@@ -250,6 +250,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
             const candidate = entry.captureRequest(
               `${ctx.webServer.getOrigin()}${req.url}`,
               typeof req.method === 'string' ? req.method : undefined,
+              req.headers.cookie,
             )
             if (candidate !== null) {
               let finished = false

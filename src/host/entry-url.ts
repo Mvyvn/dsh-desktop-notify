@@ -12,9 +12,11 @@
  *
  * A request is not proof of authentication: anyone who can reach the listener
  * can send `/?token=garbage` before the token plugin rejects it. That request
- * is therefore only a candidate. It becomes the entry base after the response
- * finishes with a status below 400, which is the host's own confirmation that
- * the exchange succeeded. The `webserver/entry-url` event is authoritative and
+ * is therefore only a candidate, and only when it carries no DSH session
+ * cookie: a browser that is already authenticated gets a redirect for the same
+ * forged URL without minting a new session, so it is not the exchange this
+ * capture exists for. A candidate becomes the entry base after the response
+ * finishes below 400. The `webserver/entry-url` event is authoritative and
  * replaces a candidate or a promoted value.
  *
  * The entry URL is a full access credential: it is never written to a log,
@@ -26,6 +28,16 @@ import type { EntryUrl } from './dsh.ts'
 
 /** Fragment key the browser half reads on startup. */
 export const DEEP_LINK_KEY = 'dsh-notify'
+
+/**
+ * DSH's browser-session cookie, `dsh-auth-<hash>`.
+ *
+ * A request that already carries it is authenticated, so its `?token=` is not
+ * being exchanged for a session. The name is an internal DSH detail; if it ever
+ * changes, the capture falls back to the status-only rule, which still rejects
+ * the unauthenticated case.
+ */
+const AUTH_COOKIE = /(?:^|;\s*)dsh-auth-[A-Za-z0-9_-]+=/
 
 /** Build one deep link on top of an absolute base URL. */
 export function buildDeepLink(base: string, target: ClickTarget): string {
@@ -83,11 +95,21 @@ export class EntryUrlCapture {
    *
    * Returns the candidate when it was accepted for confirmation, or `null`
    * when the request is not a credential exchange or a value is already held.
-   * The caller must report the response outcome with {@link confirm} or
-   * {@link discard}; a candidate never becomes the entry base on its own.
+   * A request that already carries the DSH session cookie is not an exchange:
+   * the host redirects it without minting a session, so a forged URL there must
+   * not become the entry base. A browser whose cookie is stale is skipped the
+   * same way; its deep links then fall back to the bare origin, which that
+   * browser can still resolve. The caller must report the response outcome with
+   * {@link confirm} or {@link discard}; a candidate never becomes the entry base
+   * on its own.
    */
-  captureRequest(raw: string, method: string | undefined = 'GET'): string | null {
+  captureRequest(
+    raw: string,
+    method: string | undefined = 'GET',
+    cookies: string | undefined = undefined,
+  ): string | null {
     if (this.source !== undefined || this.pending !== undefined || method !== 'GET') return null
+    if (cookies !== undefined && AUTH_COOKIE.test(cookies)) return null
     let url: URL
     try {
       url = new URL(raw)
@@ -104,8 +126,10 @@ export class EntryUrlCapture {
   /**
    * Promote a candidate once the host answered it successfully.
    *
-   * The host's token plugin rejects a forged exchange with 401; a redirect or
-   * a 200 means the credential was accepted and replaced with a cookie.
+   * The host's token plugin answers a valid exchange with a redirect and mints
+   * the session cookie; a forged URL is rejected with 401. The request side
+   * already excluded an authenticated browser, so a status below 400 here is
+   * the accepted exchange.
    */
   confirm(candidate: string, statusCode: number): void {
     if (this.pending !== candidate) return
