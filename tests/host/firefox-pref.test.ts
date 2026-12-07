@@ -203,6 +203,36 @@ describe('Firefox preference manager', () => {
     expect(manager(root).status().available).toBe(false)
   })
 
+  it('does not follow a profile directory linked outside the Firefox root', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ddn-firefox-'))
+    roots.push(root)
+    const outside = await mkdtemp(join(tmpdir(), 'ddn-firefox-outside-'))
+    roots.push(outside)
+    const outsideUser = join(outside, 'user.js')
+    const original = 'user_pref("browser.outside", true);\n'
+    await writeFile(outsideUser, original)
+    await mkdir(join(root, 'Profiles'), { recursive: true })
+    try {
+      await symlink(
+        outside,
+        join(root, 'Profiles', 'linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+    } catch {
+      // A platform without directory links cannot exercise this branch.
+      return
+    }
+    await writeFile(
+      join(root, 'profiles.ini'),
+      '[Profile0]\nName=linked\nIsRelative=1\nPath=Profiles/linked\nDefault=1\n',
+    )
+    const pref = manager(root)
+    expect(pref.status().available).toBe(false)
+    const result = pref.apply('set')
+    expect(result.profilePath).toBeNull()
+    expect(await readFile(outsideUser, 'utf8')).toBe(original)
+  })
+
   it('reports unavailable when no Firefox root exists', () => {
     expect(manager(join(tmpdir(), 'ddn-missing-firefox-root')).status()).toEqual({
       available: false,

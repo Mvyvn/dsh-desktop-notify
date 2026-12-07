@@ -46,6 +46,15 @@ describe('restartFirefox', () => {
     expect(WINDOWS_SCRIPT).not.toContain('CloseMainWindow')
   })
 
+  it('verifies the window owner is firefox.exe before closing or relaunching', () => {
+    // The class name alone is not an identity: any local process can use it.
+    expect(WINDOWS_SCRIPT).toContain("$proc.ProcessName -ne 'firefox'")
+    expect(WINDOWS_SCRIPT).toContain("GetFileName($path) -ne 'firefox.exe'")
+    expect(WINDOWS_SCRIPT).toContain('IsPathRooted($path)')
+    expect(WINDOWS_SCRIPT).toContain('Test-Path -LiteralPath $path -PathType Leaf')
+    expect(WINDOWS_SCRIPT).toContain('foreach ($window in $verified)')
+  })
+
   it('passes profile and reopen URL as separate argv entries', () => {
     expect(firefoxLaunchArgs('C:\\Users\\A B\\profile', 'https://example.test/?a=1')).toEqual([
       '-profile',

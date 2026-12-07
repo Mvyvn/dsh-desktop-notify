@@ -28,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ROUTE_PREFIX } from '../../shared/contract.ts'
 import type { BackendResult, NotificationBackend, NotificationItem } from './backend.ts'
 import { ProcessPool } from './process-pool.ts'
+import { windowsPowerShellPath, windowsRegPath } from './system-paths.ts'
 
 /** HKCU key that gives the unpackaged process a display identity. */
 const APP_ID = 'DSH'
@@ -434,11 +435,6 @@ function createSpawnRunner(): Win32ProcessRunner {
   }
 }
 
-function resolveSystemExecutable(fallback: string, relativePath: string): string {
-  const systemRoot = process.env.SystemRoot ?? process.env.windir
-  return systemRoot === undefined ? fallback : join(systemRoot, relativePath)
-}
-
 class Win32ToastBackend implements NotificationBackend {
   readonly kind = 'win32-toast' as const
 
@@ -450,11 +446,9 @@ class Win32ToastBackend implements NotificationBackend {
     maxQueued: TOAST_QUEUE_DEPTH,
     queueWaitMs: TOAST_QUEUE_WAIT_MS,
   })
-  private readonly powershellPath = resolveSystemExecutable(
-    'powershell.exe',
-    'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-  )
-  private readonly regPath = resolveSystemExecutable('reg.exe', 'System32\\reg.exe')
+
+  private readonly powershellPath = windowsPowerShellPath()
+  private readonly regPath = windowsRegPath()
 
   private registered = false
   private registration: Promise<boolean> | undefined

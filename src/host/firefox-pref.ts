@@ -122,18 +122,33 @@ function parseIni(text: string): IniSection[] {
 function insideRoot(root: string, path: string): boolean {
   const absolute = resolve(path)
   const base = resolve(root)
-  return absolute === base || absolute.startsWith(`${base}${sep}`)
+  const comparableAbsolute = process.platform === 'win32' ? absolute.toLowerCase() : absolute
+  const comparableBase = process.platform === 'win32' ? base.toLowerCase() : base
+  return (
+    comparableAbsolute === comparableBase ||
+    comparableAbsolute.startsWith(`${comparableBase}${sep}`)
+  )
 }
 
-function isDirectory(path: string): boolean {
+/**
+ * Resolve a directory to its real filesystem path.
+ *
+ * A lexical path inside the Firefox root can still point outside it through a
+ * junction or symlink. The write target must be the resolved path, and it must
+ * still be inside the resolved root.
+ */
+function realDirectory(path: string): string | null {
   try {
-    return statSync(path).isDirectory()
+    const real = realpathSync(path)
+    return statSync(real).isDirectory() ? real : null
   } catch {
-    return false
+    return null
   }
 }
 
 function profilesOf(root: string): Profile[] {
+  const rootReal = realDirectory(root)
+  if (rootReal === null) return []
   const profilesText = readTextFile(join(root, 'profiles.ini'), MAX_INI_BYTES)
   if (!profilesText.ok) return []
   const sections = parseIni(profilesText.text)
@@ -146,7 +161,9 @@ function profilesOf(root: string): Profile[] {
         .map((section) => section.values.Default)
         .filter((value): value is string => value !== undefined && value.length > 0)
         .map((value) => resolve(root, value))
-        .filter((value) => insideRoot(root, value)),
+        .filter((value) => insideRoot(root, value))
+        .map((value) => realDirectory(value))
+        .filter((value): value is string => value !== null && insideRoot(rootReal, value)),
     )
   } else {
     // installs.ini is optional; older Firefox versions only have profiles.ini.
@@ -160,22 +177,23 @@ function profilesOf(root: string): Profile[] {
     if (rawPath === undefined || rawPath.length === 0) continue
     const path = resolve(root, rawPath)
     if (!insideRoot(root, path)) continue
-    // A profile created by a recent Firefox may not have prefs.js until its
-    // first run. The directory is the required fact; prefs.js is optional.
-    if (!isDirectory(path)) continue
+    // The directory is the required fact; prefs.js is optional. Resolving the
+    // directory rejects a profile linked to a location outside the Firefox
+    // root, which would otherwise let the write escape the reviewed target.
+    const realPath = realDirectory(path)
+    if (realPath === null || !insideRoot(rootReal, realPath)) continue
     let prefsMtime = 0
     try {
-      prefsMtime = statSync(join(path, 'prefs.js')).mtimeMs
+      prefsMtime = statSync(join(realPath, 'prefs.js')).mtimeMs
     } catch {
       // A profile without prefs.js is still a valid write target.
     }
-    const name = section.values.Name ?? basename(path)
-    const resolved = resolve(path)
+    const name = section.values.Name ?? basename(realPath)
     profiles.push({
       name,
-      path,
+      path: realPath,
       default: section.values.Default === '1',
-      installDefault: installDefaults.has(resolved),
+      installDefault: installDefaults.has(realPath),
       prefsMtime,
     })
   }

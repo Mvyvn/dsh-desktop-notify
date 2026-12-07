@@ -20,8 +20,10 @@
  */
 
 import { execFile, spawn } from 'node:child_process'
-import { isAbsolute } from 'node:path'
+import { existsSync } from 'node:fs'
+import { basename, isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
+import { windowsPowerShellPath } from './native/system-paths.ts'
 
 const run = promisify(execFile)
 
@@ -91,24 +93,35 @@ $callback = [DdnFirefoxWindows+EnumWindowsProc] {
 }
 [void][DdnFirefoxWindows]::EnumWindows($callback, [IntPtr]::Zero)
 if ($windows.Count -eq 0) { Write-Output 'DDN {"status":"no-window"}'; exit 2 }
+$verified = New-Object System.Collections.Generic.List[object]
 $exe = $null
+# A window class is not a process identity: any local process can create a
+# window with that class. Only a window owned by a running firefox.exe whose
+# executable still exists is closed, and that executable is what gets relaunched.
 foreach ($window in $windows) {
   try {
     $proc = Get-Process -Id $window.Owner -ErrorAction Stop
-    if (-not [string]::IsNullOrWhiteSpace($proc.Path)) { $exe = $proc.Path; break }
+    if ($proc.ProcessName -ne 'firefox') { continue }
+    if ([string]::IsNullOrWhiteSpace($proc.Path)) { continue }
+    $path = $proc.Path
+    if (-not [System.IO.Path]::IsPathRooted($path)) { continue }
+    if ([System.IO.Path]::GetFileName($path) -ne 'firefox.exe') { continue }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    if ($null -eq $exe) { $exe = $path }
+    [void]$verified.Add($window)
   } catch {
     # A window owner that exits between enumeration and lookup is not fatal.
   }
 }
-if ([string]::IsNullOrWhiteSpace($exe)) { Write-Output 'DDN {"status":"no-exe"}'; exit 5 }
+if ($verified.Count -eq 0) { Write-Output 'DDN {"status":"no-window"}'; exit 2 }
 $posted = 0
-foreach ($window in $windows) {
+foreach ($window in $verified) {
   if ([DdnFirefoxWindows]::PostMessage($window.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
     $posted += 1
   }
 }
 if ($posted -eq 0) { Write-Output 'DDN {"status":"close-failed"}'; exit 3 }
-$owners = @($windows | ForEach-Object { $_.Owner } | Sort-Object -Unique)
+$owners = @($verified | ForEach-Object { $_.Owner } | Sort-Object -Unique)
 $deadline = (Get-Date).AddSeconds(15)
 while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 250
@@ -157,7 +170,7 @@ export function firefoxLaunchArgs(profilePath: string, reopenUrl?: string): stri
 async function closeAndGetExecutable(): Promise<ScriptResult> {
   try {
     const { stdout } = await run(
-      'powershell.exe',
+      windowsPowerShellPath(),
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_SCRIPT],
       { timeout: 25_000, windowsHide: true },
     )
@@ -176,7 +189,11 @@ async function launchFirefox(
   profilePath: string,
   reopenUrl?: string,
 ): Promise<boolean> {
+  // The PowerShell step already proved this is a running firefox.exe; the
+  // check is repeated here because the path crosses a process boundary.
   if (!isAbsolute(exe)) return false
+  if (basename(exe).toLowerCase() !== 'firefox.exe') return false
+  if (!existsSync(exe)) return false
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(exe, firefoxLaunchArgs(profilePath, reopenUrl), {
