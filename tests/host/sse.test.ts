@@ -146,6 +146,24 @@ describe('SseHub', () => {
     expect(res.chunks).toHaveLength(afterClose)
   })
 
+  it('skips the keepalive while the socket is applying backpressure', () => {
+    vi.useFakeTimers()
+    const hub = new SseHub({ pingMs: 1_000, queueDepth: 1 })
+    const res = response()
+    res.shouldBlock = true
+    hub.open(pageId, res)
+    const before = res.chunks.length
+    vi.advanceTimersByTime(1_000)
+    // The ping is neither written nor queued: it must not push a delivery out.
+    expect(res.chunks).toHaveLength(before)
+    expect(hub.dropped).toBe(0)
+    res.shouldBlock = false
+    res.emit('drain')
+    vi.advanceTimersByTime(1_000)
+    expect(res.chunks.at(-1)).toBe(': ping\n\n')
+    hub.closeAll('shutdown')
+  })
+
   it('detaches when the socket closes', () => {
     const hub = new SseHub({ pingMs: 60_000 })
     const res = response()

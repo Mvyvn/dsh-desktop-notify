@@ -20,12 +20,12 @@ import {
   type Runtime,
 } from '../shared/contract.ts'
 import { makePageId } from '../shared/ids.ts'
-import type { ClickTarget } from '../shared/target.ts'
 import { readDeepLink, withoutDeepLink } from './deeplink.ts'
-import { asClientContext, type ClientContext, type SessionsLike, serviceOf } from './dsh-ctx.ts'
+import { asClientContext, type SessionsLike, serviceOf } from './dsh-ctx.ts'
 import { createEventStream } from './event-stream.ts'
 import { isFirefoxOnWindows, readFirefoxPref } from './firefox-pref.ts'
-import { type NavigateOutcome, openTarget } from './navigate.ts'
+import type { NavigateOutcome } from './navigate.ts'
+import { createNavigationQueue } from './navigation-queue.ts'
 import { type NotificationRegistration, showDelivery } from './notify.ts'
 import { createPageNotifier, type PageNotifier } from './page-notify.ts'
 import { installPermissionPrompt, watchPermission } from './permission-prompt.ts'
@@ -77,31 +77,6 @@ function resultOf(outcome: NavigateOutcome): AckResult {
   return outcome.reason === 'not-ready' ? 'not-ready' : 'open-failed'
 }
 
-/**
- * Run a target now, or once the workspace service appears.
- *
- * Plugin activation order is not guaranteed, so a deep link can arrive before
- * `uiWorkspace` exists. The retry is driven by the service-registration event,
- * not a timer: nothing polls.
- */
-function navigate(
-  ctx: ClientContext,
-  target: ClickTarget,
-  onOutcome?: (outcome: NavigateOutcome) => void,
-): void {
-  const first = openTarget(ctx, target)
-  if (first.ok || first.reason !== 'not-ready') {
-    onOutcome?.(first)
-    return
-  }
-  let off: (() => void) | undefined
-  off = ctx.on('internal/service', (name) => {
-    if (name !== 'uiWorkspace') return
-    off?.()
-    onOutcome?.(openTarget(ctx, target))
-  })
-}
-
 async function registrationWithin(ms: number): Promise<NotificationRegistration | null> {
   if (!('serviceWorker' in navigator)) return null
   try {
@@ -127,6 +102,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
   const runtime = detectRuntime(location)
   const pageId = makePageId()
   const sessions = serviceOf<SessionsLike>(ctx, 'sessions')
+  const navigation = createNavigationQueue(ctx)
 
   let reportNow: () => void = () => undefined
   let browserReady = !isFirefoxOnWindows()
@@ -187,7 +163,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       }, 120)
     },
     onActivate: (delivery, clickId) => {
-      navigate(ctx, delivery.target, (outcome) => {
+      navigation.dispatch(delivery.target, (outcome) => {
         postAck({
           clickId,
           deliveryId: delivery.deliveryId,
@@ -248,14 +224,14 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       void presentDelivery(runtime, delivery, pageNotifier)
     },
     onNavigate: (command) => {
-      navigate(ctx, command.target)
+      navigation.dispatch(command.target)
     },
   })
 
   const onWorkerMessage = (event: MessageEvent): void => {
     const parsed = parseNavigateMessage(event.data)
     if (parsed === null) return
-    navigate(ctx, parsed.target, (outcome) => {
+    navigation.dispatch(parsed.target, (outcome) => {
       postAck({
         clickId: parsed.message.clickId,
         deliveryId: parsed.message.deliveryId,
@@ -281,7 +257,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     } catch {
       // A sandboxed page may refuse history writes; navigating still works.
     }
-    navigate(ctx, initialTarget)
+    navigation.dispatch(initialTarget)
   }
 
   stream.start()
@@ -289,6 +265,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
 
   ctx.effect(
     () => () => {
+      navigation.dispose()
       presence.dispose()
       stream.dispose()
       tracker.dispose()

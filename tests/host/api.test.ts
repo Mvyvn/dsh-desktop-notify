@@ -183,6 +183,19 @@ describe('desktopNotify service', () => {
     expect(test.api.notify({ title: 'x' })).toMatchObject({ ok: false, reason: 'internal' })
   })
 
+  it('stops walking a huge session array once the visit budget is spent', () => {
+    const test = setup()
+    let reads = 0
+    const sparse = new Proxy(new Array<unknown>(1_000_000), {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^[0-9]+$/.test(property)) reads += 1
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    expect(test.api.push({ title: 'x', sessionId: sparse })).toBe(true)
+    expect(reads).toBeLessThan(100)
+  })
+
   it('uses never silence for pushAlways', () => {
     const test = setup()
     test.api.pushAlways({ title: 'x' })

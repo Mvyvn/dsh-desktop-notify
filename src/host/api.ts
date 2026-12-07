@@ -84,16 +84,26 @@ const PUBLIC_REASONS: ReadonlySet<string> = new Set<NotifyApiReason>([
 function sessionIdsOf(input: unknown): string[] | null {
   const out: string[] = []
   let invalid = false
+  // Once the budget is spent the whole traversal stops. Merely ignoring the
+  // excess inside `visit` would still walk a million-element sparse array.
+  let stopped = false
   let visits = 0
 
   const visit = (value: unknown, depth: number): void => {
-    if (invalid || value === undefined || value === null) return
+    if (invalid || stopped) return
     visits += 1
-    if (visits > MAX_SESSION_VISITS || depth > MAX_SESSION_DEPTH) return
+    // Counted before the null check: a sparse array yields `undefined` for
+    // every hole, and holes are exactly what a hostile payload is made of.
+    if (visits > MAX_SESSION_VISITS) {
+      stopped = true
+      return
+    }
+    if (value === undefined || value === null) return
+    if (depth > MAX_SESSION_DEPTH) return
     if (Array.isArray(value)) {
-      for (const item of value) {
-        if (invalid) return
-        visit(item, depth + 1)
+      for (let index = 0; index < value.length; index += 1) {
+        if (invalid || stopped) return
+        visit(value[index], depth + 1)
       }
       return
     }

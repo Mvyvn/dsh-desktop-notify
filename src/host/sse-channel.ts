@@ -189,12 +189,11 @@ export class SseHub {
     connection.timer = setTimeout(() => {
       connection.timer = undefined
       if (connection.closed) return
-      try {
-        connection.res.write(': ping\n\n')
-      } catch {
-        this.finish(connection)
-        return
-      }
+      // A keepalive comment is only useful while the client is reading. Writing
+      // it into the delivery queue during backpressure would evict a frame that
+      // matters, so a blocked stream waits for the next interval.
+      if (!connection.blocked) this.write(connection, ': ping\n\n')
+      if (connection.closed) return
       this.schedulePing(connection)
     }, this.pingMs)
     connection.timer.unref?.()
