@@ -22,6 +22,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - A Firefox profile directory linked outside the Firefox root is no longer a write target, and the restart helper closes only windows owned by a running `firefox.exe`.
 - A huge or sparse `sessionId` array stops being walked once the visit budget is spent instead of iterating every element.
 - The SSE keepalive is skipped while the socket is under backpressure, so a blocked page cannot have a delivery evicted by a ping.
+- The plugin page no longer keeps a successful switch write as a permanent override: once the host value moves — this tab's write landing or another tab editing the same field — the form shows the host value again.
 
 ## [3.0.0-rc.2] - 2026-12-08
 

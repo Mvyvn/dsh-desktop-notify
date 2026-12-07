@@ -155,6 +155,54 @@ function normalizedTypes(value: Readonly<Record<string, unknown>>): readonly Kin
   return normalizeKindSettings(value.types, silence)
 }
 
+/**
+ * The host value behind one switch or kind list.
+ *
+ * The form stores booleans with a default and kinds as a normalized list, so a
+ * raw `value[field]` comparison would not match what the control shows.
+ */
+function hostValueOf(field: string, value: Readonly<Record<string, unknown>>): unknown {
+  switch (field) {
+    case 'types':
+      return normalizedTypes(value)
+    case 'browser':
+      return value.browser !== false
+    case 'native':
+      return value.native !== false
+    case 'debug':
+      return value.debug === true
+    case 'api':
+      return value.api !== false
+    default:
+      return value[field]
+  }
+}
+
+/** Structural comparison for the small JSON-shaped settings values. */
+function sameSetting(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  try {
+    return JSON.stringify(left) === JSON.stringify(right)
+  } catch {
+    return false
+  }
+}
+
+/** Drop the named fields from an optimistic override map. */
+function withoutSettings(
+  current: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> {
+  let changed = false
+  const copy = { ...current }
+  for (const key of keys) {
+    if (!(key in copy)) continue
+    delete copy[key]
+    changed = true
+  }
+  return changed ? copy : current
+}
+
 /** Stable identity of a form wrapper, when the shell exposes one. */
 function formKey(form: ConfigFormLike): string {
   return form.namespace ?? form.id ?? form.name ?? ''
@@ -550,10 +598,6 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
       }
     }, [])
 
-    if (props.view === 'summary') {
-      return React.createElement('span', { className: 'ddn-hint' }, '桌面通知设置')
-    }
-
     const incoming = props.form?.state ?? fullSnapshot
     const snapshot =
       incoming?.status === 'ready'
@@ -561,6 +605,36 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
         : fullSnapshot?.status === 'ready'
           ? fullSnapshot
           : lastReady
+    const baseline = React.useRef<Record<string, unknown>>({})
+
+    /**
+     * Drop an optimistic override once the host value it was written against
+     * has changed.
+     *
+     * A switch stays optimistic only while the form still reports the value the
+     * write started from. When the host snapshot moves — this tab's write
+     * landing or another tab changing the same field — the snapshot is the
+     * authority and the override is removed. Without this, a successful write
+     * would mask every later change for the rest of the page's life.
+     */
+    React.useEffect(() => {
+      if (snapshot === null || snapshot === undefined || snapshot.status !== 'ready') return
+      const known = baseline.current
+      const keys = Object.keys(known)
+      if (keys.length === 0) return
+      const host = snapshot.value ?? {}
+      const stale = keys.filter(
+        (key) => !(key in optimistic) || !sameSetting(hostValueOf(key, host), known[key]),
+      )
+      if (stale.length === 0) return
+      for (const key of stale) delete known[key]
+      setOptimistic((current) => withoutSettings(current, stale))
+    }, [snapshot, optimistic])
+
+    if (props.view === 'summary') {
+      return React.createElement('span', { className: 'ddn-hint' }, '桌面通知设置')
+    }
+
     if (snapshot === null || snapshot === undefined) {
       return React.createElement(
         'div',
@@ -615,6 +689,7 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
         setBusy((current) => (current === busyKey ? null : current))
       }
       const revert = (): void => {
+        delete baseline.current[optimisticKey]
         setOptimistic((current) => {
           if (!(optimisticKey in current)) return current
           const copy = { ...current }
@@ -652,12 +727,14 @@ export function registerSettingsUi(ctx: ClientContext, options: SettingsUiOption
     }
 
     const setSwitch = (field: string, next: boolean): void => {
+      baseline.current[field] = hostValueOf(field, value)
       setOptimistic((current) => ({ ...current, [field]: next }))
       write(field, next)
     }
 
     function setKind(kind: NotificationKind, patch: Partial<Omit<KindSetting, 'kind'>>): void {
       const next = applyKindPatch(types, kind, patch)
+      baseline.current.types = hostValueOf('types', value)
       setOptimistic((current) => ({ ...current, types: next }))
       write('types', next, `types:${kind}`, 'types')
     }

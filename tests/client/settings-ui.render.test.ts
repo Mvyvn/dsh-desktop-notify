@@ -191,6 +191,47 @@ function fakeContext(snapshot: ConfigFormSnapshotLike): {
   }
 }
 
+/** A form service whose snapshot can be replaced, like another tab's write. */
+function mutableContext(initial: ConfigFormSnapshotLike): {
+  readonly ctx: ClientContext
+  readonly set: ReturnType<typeof vi.fn>
+  update(next: ConfigFormSnapshotLike): void
+} {
+  let snapshot = initial
+  const listeners = new Set<() => void>()
+  const set = vi.fn(async () => true)
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    set,
+  }
+  return {
+    set,
+    update(next) {
+      snapshot = next
+      for (const listener of [...listeners]) listener()
+    },
+    ctx: {
+      effect: (execute) => {
+        execute()
+        return () => undefined
+      },
+      get: () => undefined,
+      on: () => () => undefined,
+      configForms: { get: () => form },
+      slots: {
+        inject: (_key, callback) => callback(),
+        register: () => ({}),
+      },
+    },
+  }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -266,6 +307,62 @@ describe('settings form rendering', () => {
     const [field, value] = set.mock.calls[0] as [string, { kind: string; enabled: boolean }[]]
     expect(field).toBe('types')
     expect(value.find((row) => row.kind === 'job-settled')?.enabled).toBe(true)
+  })
+
+  it('stops masking the host value after a successful switch write', async () => {
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    vi.stubGlobal('document', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      getElementById: () => null,
+    })
+
+    const base = {
+      enabled: true,
+      native: true,
+      debug: false,
+      silence: 'session' as const,
+      types: normalizeKindSettings(undefined),
+    }
+    const test = mutableContext({
+      status: 'ready',
+      revision: 1,
+      writable: true,
+      value: base,
+    })
+    const react = createMiniReact()
+    expect(registerSettingsUi(test.ctx, { react })).toBe(true)
+    const rendered = renderRegistered(test.ctx, react)
+    const rerender = rendered.rerender
+    const browserSwitch = () =>
+      collect(rerender(), (element) => element.props['data-ddn-setting'] === 'browser')[0]
+
+    expect(browserSwitch()?.props['aria-checked']).toBe('true')
+
+    // The switch turns the browser lane off; the host has not answered yet.
+    const onClick = browserSwitch()?.props.onClick
+    if (typeof onClick === 'function') onClick()
+    expect(browserSwitch()?.props['aria-checked']).toBe('false')
+    await Promise.resolve()
+
+    // The write lands: the host now says false.
+    test.update({
+      status: 'ready',
+      revision: 2,
+      writable: true,
+      value: { ...base, browser: false },
+    })
+    expect(browserSwitch()?.props['aria-checked']).toBe('false')
+
+    // Another tab turns it back on. The old override must not hide it.
+    test.update({
+      status: 'ready',
+      revision: 3,
+      writable: true,
+      value: { ...base, browser: true },
+    })
+    expect(browserSwitch()?.props['aria-checked']).toBe('true')
   })
 })
 
