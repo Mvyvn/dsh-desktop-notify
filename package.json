@@ -1,6 +1,6 @@
 {
   "name": "@mvyvn/dsh-desktop-notify",
-  "version": "3.0.0-rc.3",
+  "version": "3.0.0-rc.4",
   "description": "为DSH会话事件推送桌面通知",
   "type": "module",
   "main": "lib/index.js",

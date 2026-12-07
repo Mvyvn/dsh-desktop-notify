@@ -6,11 +6,13 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [3.0.0-rc.4] - 2026-12-08
+
 ### Changed
 
 - A page that has been idle for longer than the delivery window no longer loses the browser channel: the host writes a keepalive comment on the SSE stream (every 25 s) and the page answers with a presence beat at most once a minute, so presence stays inside `pageIdleMs` without a timer of its own. The beat only refreshes liveness; silence is still decided by the last user event (`attentionMs`), which a beat never moves.
 - Reading a long answer keeps the silence window open. `keydown`, `pointerdown`, `wheel` and `scroll` only set a flag, and the next keepalive answer reports it as a user event instead of a beat — no extra request, no timer, and `pointermove` is deliberately not listened to.
-- `POST /dnotify/pages/report` answers `{ stream: 'reconnect' }` when the page holds no delivery stream; the page rebuilds the SSE connection on its next report instead of waiting for a tab switch or a manual reload.
+- A page that held a delivery stream and lost it is asked to rebuild on its next presence report (`{ stream: 'reconnect' }`), so a long host restart no longer needs a tab switch or a manual reload.
 
 ### Fixed
 
