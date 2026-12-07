@@ -284,13 +284,16 @@ describe('route admission', () => {
 describe('page reports and acknowledgements', () => {
   it('accepts a report, records the page, and refuses a stale sequence', async () => {
     const w = await world()
+    const pageId = asPageId('p_0123456789abcdef')
+    // A page that once held a stream and lost it is what the hint is for.
+    w.registry.attach(pageId)
+    w.registry.detach(pageId)
     const first = await fetch(`${w.base}/dnotify/pages/report`, {
       method: 'POST',
       headers: { ...ownerClient, 'content-type': 'application/json' },
       body: reportBody(),
     })
     expect(first.status).toBe(200)
-    // No stream holds this page, so the answer also asks for one.
     expect(await first.json()).toEqual({ accepted: true, stream: 'reconnect' })
     expect(w.registry.size).toBe(1)
 
@@ -305,6 +308,16 @@ describe('page reports and acknowledgements', () => {
   it('drops the reconnect request once the page holds a stream', async () => {
     const w = await world()
     w.registry.attach(asPageId('p_0123456789abcdef'))
+    const response = await fetch(`${w.base}/dnotify/pages/report`, {
+      method: 'POST',
+      headers: { ...ownerClient, 'content-type': 'application/json' },
+      body: reportBody(),
+    })
+    expect(await response.json()).toEqual({ accepted: true })
+  })
+
+  it('does not ask a page that never held a stream', async () => {
+    const w = await world()
     const response = await fetch(`${w.base}/dnotify/pages/report`, {
       method: 'POST',
       headers: { ...ownerClient, 'content-type': 'application/json' },

@@ -17,8 +17,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - An idle page fell back to the native channel after ten minutes without a DOM event: presence aged out of the delivery window and every notification switched to Windows Toast / Linux D-Bus while the tab was still open and looked healthy. `tests/client/idle-lane.test.ts` drives the real chain at the host's keepalive cadence.
 - A native Toast click that found an attached page parked the OS-opened browser tab on a static explanation page. The tab is now redirected to the authenticated deep link after the SSE `navigate`, so the click lands in DSH instead of a dead end; the token never appears in the redirect.
 - The native delivery log now carries the lane reason (`no-page`, `page-idle`, `permission`, `browser-ready`, `browser-disabled`, `desktop-no-page`), so a silent channel switch is diagnosable without debug logging.
+- A page whose SSE stream died after the client's three single-shot retries stayed without delivery until the tab was switched or reloaded; the next presence report now asks for a rebuild. Only a page that actually held a stream is asked, so the initial attach is never mistaken for a dead connection.
+- Desktop delivery no longer writes into a window that stopped reporting: an attached page also has to be inside the presence window, and a frozen Electron window falls back to the native entrance instead of losing the notification.
 - `POST /dnotify/pages/report` accepts the optional `beat` flag; a report without it still counts as attention, so an older page bundle keeps its silence behaviour.
-- A page whose SSE stream died after the client's three single-shot retries stayed without delivery until the tab was switched or reloaded; the next presence report now asks for a rebuild.
 
 ## [3.0.0-rc.3] - 2026-12-08
 

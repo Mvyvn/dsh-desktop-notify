@@ -38,8 +38,8 @@ shared <- client
 | ------- | ---------------------------- | -------------------------------------------------------------- |
 | web     | `browser` 开且存在可投递页面 | browser：SSE 到页面，页面级 Notification；Service Worker 仅后备 |
 | web     | `browser` 关或无页面          | native：WinRT Toast 或 D-Bus 通知                              |
-| desktop | `browser` 开且存在已连接页面 | browser：页面级 Notification；点击留在页面，由页面执行 `openSession` |
-| desktop | 无页面或 `browser` 关         | native：Linux D-Bus 进程内回调；Windows Toast 使用 `dsh://open` 抬窗（协议投递未真机验证） |
+| desktop | `browser` 开且存在**在线**页面 | browser：页面级 Notification；点击留在页面，由页面执行 `openSession` |
+| desktop | 无页面、页面超过在线窗口或 `browser` 关 | native：Linux D-Bus 进程内回调；Windows Toast 使用 `dsh://open` 抬窗（协议投递未真机验证） |
 | 任意    | 静默档命中                   | silent                                                         |
 
 桌面端优先使用页面级 Notification：Electron 仍由系统显示通知，但点击处理留在 `dsh-app://app` 页面内，页面执行 `openSession`，不会打开浏览器。只有没有已连接页面时才回退原生通道；Linux D-Bus 的 `ActionInvoked` 在宿主进程内回调，Windows Toast 的 launch 为 `dsh://open`（Windows 11 未打包 Toast 是否投递该协议尚未真机验证）。`/dnotify/click` 在 desktop 返回 `desktop-unsupported`，只作为旧通知的兜底；不再把桌面点击导向浏览器。Web 端 Windows Toast 的点击仍打开 loopback `/dnotify/click`：有页面时投递 SSE，无页面时 302 到已认证深链。自定义 `dsh-notify:` 协议在 Windows 11 未打包 Toast 上不会被投递，`/dnotify/activate` 仅保留兼容入口。桌面端不注册 Service Worker。
@@ -136,7 +136,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 | 失效 | 用户可见结果 | 降级动作 |
 | --- | --- | --- |
-| 页面 SSE 断开 | 下一条提醒改走原生 | 连接 close 事件从注册表移除；下一次 presence 上报的回复带 `stream: 'reconnect'`，页面重建连接，不引入定时器 |
+| 页面 SSE 断开 | 下一条提醒改走原生 | 连接 close 事件从注册表移除；曾经持过流的页面在下一次 presence 上报时收到 `stream: 'reconnect'` 并重建连接，不引入定时器 |
 | 浏览器通知权限被拒 | 无浏览器通知 | 页面侧返回 `permission-denied`，不请求权限、不轮询；原生线不受影响 |
 | 页面超过 2 分钟没有用户事件 | 聚焦静默不再生效 | 过期用户事件不作为“用户在看”的证据；键入/点击/滚轮/滚动只写标志位，随下一次心跳上报，心跳本身不延长这个窗口 |
 | 浏览器窗口最小化/被遮挡 | 点击恢复窗口，可能仍不置顶 | Firefox 需保持 `notificationserver` pref=false 才能收到点击；Windows 不授予浏览器前台权时只恢复不置顶，不伪造前台权 |

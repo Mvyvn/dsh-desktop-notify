@@ -34,11 +34,16 @@ export function ageMs(lastSeenMs: number, now: number): number {
   return Math.max(0, now - lastSeenMs)
 }
 
+/** Whether the page reported inside the presence window (transport liveness). */
+export function isLive(page: DeliveryPage, now: number): boolean {
+  return ageMs(page.lastSeenMs, now) <= LIMITS.pageIdleMs
+}
+
 /** Whether a page is attached, allowed to notify, and fresh enough. */
 export function isDeliverable(page: DeliveryPage, now: number): boolean {
   const permitted = page.permission === undefined || page.permission === 'granted'
   const ready = page.browserReady !== false
-  return permitted && ready && page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageIdleMs
+  return permitted && ready && page.streams > 0 && isLive(page, now)
 }
 
 /** Whether a page is fresh enough to make a silence decision. */

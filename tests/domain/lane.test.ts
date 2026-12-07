@@ -81,6 +81,14 @@ describe('decideLane', () => {
     })
   })
 
+  it('falls back on desktop when the attached page stopped reporting', () => {
+    const stale = page({ pageId: 'p_0000000000000009', lastSeenMs: NOW - 11 * 60 * 1000 })
+    expect(decideLane({ ...base, runtime: 'desktop', pages: [stale] })).toEqual({
+      kind: 'native',
+      reason: 'page-idle',
+    })
+  })
+
   it('uses the native lane on desktop with no attached page', () => {
     expect(decideLane({ ...base, runtime: 'desktop', pages: [] })).toEqual({
       kind: 'native',

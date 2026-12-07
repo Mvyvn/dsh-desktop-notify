@@ -39,6 +39,8 @@ export interface PageState {
   /** Last user-driven report; a liveness beat does not move it. */
   readonly attentionMs: number
   readonly streams: number
+  /** Whether this page ever held a delivery stream. */
+  readonly hasStreamed: boolean
 }
 
 interface MutablePage {
@@ -54,6 +56,7 @@ interface MutablePage {
   lastSeenMs: number
   attentionMs: number
   streams: number
+  hasStreamed: boolean
 }
 
 /** Outcome of one page report. */
@@ -109,6 +112,7 @@ export class PageRegistry {
         lastSeenMs: timestamp,
         attentionMs: timestamp,
         streams: 0,
+        hasStreamed: false,
       })
       return { accepted: true, inconsistent }
     }
@@ -134,6 +138,7 @@ export class PageRegistry {
     const existing = this.pages.get(pageId)
     if (existing !== undefined) {
       existing.streams += 1
+      existing.hasStreamed = true
       return true
     }
     if (!this.makeRoom()) return false
@@ -151,6 +156,7 @@ export class PageRegistry {
       lastSeenMs: timestamp,
       attentionMs: timestamp,
       streams: 1,
+      hasStreamed: true,
     })
     return true
   }

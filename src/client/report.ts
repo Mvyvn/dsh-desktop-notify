@@ -14,7 +14,7 @@
 import { CLIENT_HEADER, CLIENT_HEADER_VALUE, type PageReport } from '../shared/contract.ts'
 
 /** Where a page reports presence. */
-export const REPORT_ENDPOINT = '/dnotify/pages/report'
+const REPORT_ENDPOINT = '/dnotify/pages/report'
 
 /** Upper bound for an ordinary report; a keepalive report is not waited on. */
 const REPORT_TIMEOUT_MS = 5_000
@@ -69,6 +69,8 @@ export async function postPageReport(
     return { reconnect: false }
   }
   if (!response.ok) return { reconnect: false }
+  // An unload report has no page left to reconnect, so its body is not read.
+  if (keepalive) return { reconnect: false }
   try {
     return { reconnect: reconnectRequested(await response.json()) }
   } catch {

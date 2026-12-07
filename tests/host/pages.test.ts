@@ -149,6 +149,19 @@ describe('PageRegistry', () => {
     expect(registry.get(pageA)?.attentionMs).toBe(BASE)
   })
 
+  it('remembers whether a page ever held a stream', () => {
+    const times = clock()
+    const registry = new PageRegistry({ now: times.now })
+    registry.report(pageA, report(1))
+    expect(registry.get(pageA)?.hasStreamed).toBe(false)
+    registry.attach(pageA)
+    expect(registry.get(pageA)?.hasStreamed).toBe(true)
+    registry.detach(pageA)
+    // Losing the stream does not erase the fact that it once existed.
+    expect(registry.get(pageA)?.hasStreamed).toBe(true)
+    expect(registry.get(pageA)?.streams).toBe(0)
+  })
+
   it('parses only ids in the fixed shape', () => {
     expect(parsePageId(pageA)).toBe(pageA)
     expect(parsePageId('p_short')).toBeNull()

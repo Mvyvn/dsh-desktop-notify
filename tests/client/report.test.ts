@@ -73,6 +73,23 @@ describe('postPageReport', () => {
     expect(init.keepalive).toBe(true)
     expect(init.signal).toBeUndefined()
   })
+
+  it('does not read the body of an unload report', async () => {
+    const json = vi.fn(async () => ({ accepted: true, stream: 'reconnect' }))
+    const fetchImpl = vi.fn(async () => {
+      const answer = response({ accepted: true, stream: 'reconnect' })
+      Object.assign(answer, { json })
+      return answer
+    })
+    // There is no page left to reconnect, so the answer is not parsed.
+    expect(
+      await postPageReport(report, {
+        keepalive: true,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).toEqual({ reconnect: false })
+    expect(json).not.toHaveBeenCalled()
+  })
 })
 
 describe('reconnectRequested', () => {

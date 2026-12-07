@@ -35,6 +35,16 @@ describe('parsePageReport', () => {
     expect(parsePageReport({ ...validReport, seq: -1 }).ok).toBe(false)
     expect(parsePageReport({ ...validReport, sessionId: null }).ok).toBe(true)
   })
+
+  it('takes the liveness beat flag and defaults it to a user event', () => {
+    const beat = parsePageReport({ ...validReport, beat: true })
+    expect(beat.ok).toBe(true)
+    if (beat.ok) expect(beat.value.beat).toBe(true)
+    const plain = parsePageReport(validReport)
+    expect(plain.ok).toBe(true)
+    if (plain.ok) expect(plain.value.beat).toBe(false)
+    expect(parsePageReport({ ...validReport, beat: 'yes' }).ok).toBe(false)
+  })
 })
 
 describe('parseAck', () => {
