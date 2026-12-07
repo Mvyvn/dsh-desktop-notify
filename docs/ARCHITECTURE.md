@@ -73,7 +73,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 - `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众与过期时间。
 - `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。`set` 写入 `false`，`revert` 写回 `true`。该行只在 Firefox on Windows 显示，且只对与宿主同机的请求可写：非回环来源或带 `X-Forwarded-For` 的请求按远程处理，不写宿主文件、不重启宿主 Firefox。Windows 上枚举全部可见的 Firefox 顶层窗口并逐个投递 `WM_CLOSE`，等待这些窗口所属进程退出后用同一 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；任一窗口拒绝关闭或进程仍在时报告失败，不强杀。其它平台不扫描 profile。`user.js` 不存在时创建，profile 目录不存在时不猜路径；超过读取上限、符号链接或不可读时拒绝写入，符号链接的目标仍会被读取用于显示当前值。
-- `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。页面是唯一的触发器，因此页面一加载就发起检查；页面侧的两次尝试共享 7 秒预算，重试一次以覆盖市场路由晚挂载。清单结算后先等第一个页面（浏览器通道需要页面显示简报，可升级数也需要页面读取，因此最多 2 秒），页面出现后再等这次检查（从页面连上起最多 8 秒），检查失败时页面回报 null 让简报立即发出；没有页面时 2 秒后直接发出。页面在清单结算前就上报时，清单就绪后立即发送。页面加载时的上报与首个 SSE hello 共用一次请求，只有加载之后的重新连接才会再读一次市场。
+- `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。页面是唯一的触发器，因此页面一加载就发起检查；页面侧的两次尝试共享 7 秒预算，重试一次以覆盖市场路由晚挂载。清单结算后先等第一个页面（浏览器通道需要页面显示简报，可升级数也需要页面读取，因此最多 2 秒），页面出现后再等这次检查（从页面连上起最多 8 秒），检查失败时页面回报 null 让简报立即发出；没有页面时 2 秒后直接发出。等待由页面连接事件与市场回报驱动，截止时间各用一个可取消的单次定时器，不轮询。页面在清单结算前就上报时，清单就绪后立即发送。页面加载时的上报与首个 SSE hello 共用一次请求，只有加载之后的重新连接才会再读一次市场。
 - 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。只有宿主能确认的本地 Firefox profile 仍需要兼容性偏好时，才关闭浏览器开关；远程浏览器、未找到 profile 或 `user.js` 不可读只显示提示，不冒充“已确认”。权限未授权时主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
 - 数据路由要求 DSH Peer，并校验自定义请求头与同源来源。
 - 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。

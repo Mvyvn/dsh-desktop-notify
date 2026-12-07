@@ -233,7 +233,10 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     () =>
       ctx.on('webserver/request', (req, _res, next) => {
         try {
-          if (typeof req.url === 'string') {
+          // A held credential makes every later request uninteresting. This
+          // listener sits on the host's whole request path, so the cheap check
+          // comes before building an absolute URL.
+          if (!entry.available && typeof req.url === 'string') {
             entry.captureRequest(
               `${ctx.webServer.getOrigin()}${req.url}`,
               typeof req.method === 'string' ? req.method : undefined,
@@ -292,7 +295,9 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     }),
     'startup-report': createStartupReportHandler(startupReporter),
     sw: createSwHandler(swLoader, logger),
-    events: createEventsHandler(registry, hub),
+    events: createEventsHandler(registry, hub, {
+      onAttached: () => startupReporter.pageAttached(),
+    }),
     'pages-report': createPageReportHandler({ registry, limiter: reportLimiter, now, logger }),
     click: createClickHandler({
       token,

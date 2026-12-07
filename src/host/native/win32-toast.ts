@@ -422,6 +422,8 @@ class Win32ToastBackend implements NotificationBackend {
   private probeSucceeded = false
   private helper: Promise<string> | undefined
   private tempDirectory: string | undefined
+  /** The icon asset does not change, so its `file:` URI is resolved once. */
+  private iconSource: { readonly path: string; readonly uri: string | null } | null = null
   private disposing: Promise<void> | undefined
   private disposed = false
 
@@ -470,8 +472,7 @@ class Win32ToastBackend implements NotificationBackend {
     if (item.title.trim() === '' && item.body.trim() === '') return FAILURE_TEXT_EMPTY
     const launch = item.activationUrl === null ? null : toastLaunch(item.activationUrl)
     if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
-    const iconSrc =
-      item.iconPath !== null && existsSync(item.iconPath) ? pathToFileURL(item.iconPath).href : null
+    const iconSrc = this.iconUriFor(item.iconPath)
     const xml = buildToastXml({ title: item.title, body: item.body, launch, iconSrc })
     if (!(await this.ensureRegistration())) {
       return this.disposed ? FAILURE_DISPOSED : FAILURE_REGISTRATION
@@ -503,6 +504,20 @@ class Win32ToastBackend implements NotificationBackend {
     for (const controller of this.active) controller.abort()
     await Promise.all([...this.pending])
     await this.removeHelper()
+  }
+
+  /**
+   * The `file:` URI of the notification icon.
+   *
+   * The asset ships with the plugin and does not change, so the existence
+   * check runs once per path instead of once per toast.
+   */
+  private iconUriFor(path: string | null): string | null {
+    if (path === null) return null
+    if (this.iconSource?.path === path) return this.iconSource.uri
+    const uri = existsSync(path) ? pathToFileURL(path).href : null
+    this.iconSource = { path, uri }
+    return uri
   }
 
   private async ensureRegistration(): Promise<boolean> {

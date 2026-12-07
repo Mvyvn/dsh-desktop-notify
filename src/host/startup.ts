@@ -30,6 +30,8 @@ export interface StartupReporter {
   start(): void
   /** NULL means the market check failed; omit the upgrade clause. */
   reportUpdatable(value: unknown): void
+  /** A page opened its delivery stream; the market can now be read. */
+  pageAttached(): void
   /** Cancel the pending update wait; a later timer must not notify. */
   dispose(): void
 }
@@ -168,17 +170,17 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
   let reported = false
   let startedAt = 0
   let pageSeenAt = 0
-  let watch: NodeJS.Timeout | null = null
+  let timer: NodeJS.Timeout | null = null
 
-  const clearWatch = (): void => {
-    if (watch !== null) clearInterval(watch)
-    watch = null
+  const clearTimer = (): void => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
   }
 
   const send = (): void => {
     if (disposed || sent || summary === null) return
     sent = true
-    clearWatch()
+    clearTimer()
     const intent = buildNotification({
       kind: 'startup',
       sessionId: null,
@@ -200,31 +202,47 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
   }
 
   /**
-   * Whether the brief has everything worth waiting for.
+   * When the brief can go out: now, at a deadline, or only on the next event.
    *
    * The page is both the browser lane's target and the market's only reader,
    * so with no page attached there are two reasons to wait for one: showing
    * the brief in the browser instead of the native fallback, and reading the
    * count. Once a page is attached, the count gets its own window from that
-   * moment. A page cannot attach after the first window, because the brief is
-   * sent at its deadline, so the market window never runs past
-   * `updateWaitMs + marketWaitMs` from the inventory.
+   * moment. Nothing polls: a page attach and a market report are events, and a
+   * deadline is one cancellable timer.
    */
-  const ready = (): boolean => {
-    if (summary === null) return false
+  const verdict = ():
+    | { readonly kind: 'send' }
+    | { readonly kind: 'wait-until'; readonly atMs: number }
+    | { readonly kind: 'wait-for-event' } => {
+    if (summary === null) return { kind: 'wait-for-event' }
     const now = Date.now()
     if (pageSeenAt === 0) {
-      const worthWaiting = browserEnabled() || (summary.marketEnabled && !reported)
-      return !worthWaiting || now >= startedAt + updateWaitMs
+      if (!browserEnabled() && (!summary.marketEnabled || reported)) return { kind: 'send' }
+      const atMs = startedAt + updateWaitMs
+      return now >= atMs ? { kind: 'send' } : { kind: 'wait-until', atMs }
     }
-    if (!summary.marketEnabled || reported) return true
-    return now >= pageSeenAt + marketWaitMs
+    if (!summary.marketEnabled || reported) return { kind: 'send' }
+    const atMs = pageSeenAt + marketWaitMs
+    return now >= atMs ? { kind: 'send' } : { kind: 'wait-until', atMs }
   }
 
   const maybeSend = (): void => {
     if (disposed || sent) return
     observePage()
-    if (ready()) send()
+    const decision = verdict()
+    if (decision.kind === 'send') {
+      send()
+      return
+    }
+    clearTimer()
+    if (decision.kind === 'wait-for-event') return
+    const delay = Math.max(0, decision.atMs - Date.now())
+    timer = setTimeout(() => {
+      timer = null
+      maybeSend()
+    }, delay)
+    timer.unref?.()
   }
 
   const settle = async (): Promise<void> => {
@@ -283,14 +301,13 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
         }
         options.logger.debug({ ...summary }, 'startup.summary')
         startedAt = Date.now()
-        observePage()
-        if (ready()) {
-          send()
-          return
-        }
-        watch = setInterval(maybeSend, 50)
-        watch.unref?.()
+        maybeSend()
       })()
+    },
+    pageAttached() {
+      if (disposed || sent) return
+      if (pageSeenAt === 0) pageSeenAt = Date.now()
+      maybeSend()
     },
     reportUpdatable(value) {
       // The brief is final once sent; a late page report changes nothing.
@@ -300,12 +317,11 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
       reported = true
       updatable =
         typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-      observePage()
       maybeSend()
     },
     dispose() {
       disposed = true
-      clearWatch()
+      clearTimer()
     },
   }
 }

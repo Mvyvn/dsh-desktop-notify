@@ -12,8 +12,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - `🚫 DSH 操作被自动拒绝`: a rejection within 500 ms of its ask is reported as an automatic denial; a human rejection in the panel is not echoed back.
 - Native notifications render the official DeepSeek whale in brand blue `#4D6BFE` (`assets/deepseek-whale.png`) and request the platform's system notification sound. Browser notifications no longer force `silent`, so the browser lane keeps the system chime.
 - Linux sends the `sound-name` hint and supports non-empty D-Bus hint dictionaries.
+- `perf-budget.json` with a `check:budget` step in `npm run verify`: the client bundle is gated at 40 KiB gzip and the service worker at 8 KiB, measured after the build.
 
 ### Changed
+
+- The notifier resolves an intent once; `notify()` and `enqueue()` no longer carry two copies of the lane decision and differ only in the native terminal step.
+- The startup reporter waits without polling: a page attach and a market report are events, and each deadline is one cancellable timer.
 
 - Startup brief timing: the loader settle wait is 2 s (was 10 s) and one 2 s deadline covers both the market report and the first page. A report that arrives before the inventory settles is used immediately, a reconnect after load re-reads the market count, and a desktop host waits for the market like a browser host.
 - `⛔ DSH 会话终止` uses a fixed reason vocabulary: `错误（原因）`, `异常中断（原因）`, `异常中断（服务重启）`, `异常中断（分叉时回合未结束）`, `未知错误（原因类型）`; token limits, blocking and aborts keep their own text.
@@ -26,6 +30,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - A forked session is no longer reported through its parent: only `header.origin === 'subagent'` climbs `header.parentSession`, so a fork keeps its own title, workspace and deep link.
 - The startup report runs once per page load: the load-time call and the first stream hello share one market read, and only a later reconnect reads the market again.
 - The market read spends one 7 s budget across both attempts, so a retry cannot outlive the host's 8 s window for the count.
+- A session event that does not notify no longer reads the session title service, which folds the event log; session facts are read only for event types that become a notification.
+- The Windows toast backend resolves the icon `file:` URI once per process instead of checking the file before every toast.
+- The host-wide request listener stops at a held entry credential before building an absolute URL.
 
 ## [3.0.0-rc.1] - 2026-12-06
 

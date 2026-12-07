@@ -16,8 +16,18 @@ import { requestUrl, sendProblem } from './http.ts'
 
 const SEQ_PATTERN = /^(0|[1-9][0-9]{0,15})$/
 
+/** Options of the events route. */
+interface EventsRouteOptions {
+  /** Called after a page's stream is attached, so the host can stop waiting. */
+  readonly onAttached?: () => void
+}
+
 /** Build the SSE handler. */
-export function createEventsHandler(registry: PageRegistry, hub: SseHub): WebRouteLike['handler'] {
+export function createEventsHandler(
+  registry: PageRegistry,
+  hub: SseHub,
+  options: EventsRouteOptions = {},
+): WebRouteLike['handler'] {
   return (req, res) => {
     const url = requestUrl(req)
     const pageId = parsePageId(url.searchParams.get('pageId') ?? '')
@@ -37,5 +47,6 @@ export function createEventsHandler(registry: PageRegistry, hub: SseHub): WebRou
     hub.open(pageId, res, () => {
       registry.detach(pageId)
     })
+    options.onAttached?.()
   }
 }

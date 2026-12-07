@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "updated": "2026-12-07",
+  "gates": ["client_js_gzip_kb", "sw_js_gzip_kb"],
+  "metrics": {
+    "client_js_gzip_kb": { "budget": 40, "kind": "bytes", "where": "ci", "runs": 1 },
+    "sw_js_gzip_kb": { "budget": 8, "kind": "bytes", "where": "ci", "runs": 1 },
+    "notification_text_us": { "budget": 5, "kind": "p95", "where": "lab", "runs": 5 },
+    "session_event_us": { "budget": 5, "kind": "p95", "where": "lab", "runs": 5 }
+  }
+}

@@ -301,8 +301,49 @@ describe('startup page wait', () => {
       await vi.advanceTimersByTimeAsync(20)
       expect(notify).not.toHaveBeenCalled()
       open = true
+      reporter.pageAttached()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(notify).toHaveBeenCalledTimes(1)
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('measures the market window from the page attach', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = vi.fn(async (_intent: NotificationIntent) => ({
+        lane: 'browser' as const,
+        delivered: true,
+      }))
+      const reporter = createStartupReporter({
+        ctx: {
+          get: (name: string) =>
+            name === 'pluginManager'
+              ? { listPlugins: async () => plugins, listBundles: async () => bundles }
+              : undefined,
+        } as unknown as HostContext,
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 10_000,
+        marketWaitMs: 400,
+        browserEnabled: () => true,
+        hasPage: () => false,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(notify).not.toHaveBeenCalled()
+      reporter.pageAttached()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(notify).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(150)
       expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).not.toContain(
+        '可升级',
+      )
       reporter.dispose()
     } finally {
       vi.useRealTimers()

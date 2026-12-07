@@ -497,81 +497,98 @@ export function intentFromSessionEvent(
   source?: SessionFacts,
 ): NotificationEvent | null {
   if (!isRecord(event) || typeof event.type !== 'string') return null
+  // One session event arrives for every step and tool call, but only a few
+  // types notify. The wording is the cheap gate: the facts read the title
+  // service, which folds the session's whole event log, so they are read only
+  // for an event that actually becomes a notification.
+  const wording = sessionWording(
+    session,
+    event.type,
+    isRecord(event.data) ? event.data : {},
+    source,
+  )
+  if (wording === null) return null
   const facts = factsOf(source, session)
   if (facts.sessionId === null) return null
-  const data = isRecord(event.data) ? event.data : {}
+  return { ...facts, ...wording }
+}
 
-  let kind: NotificationKind
-  let detail: string
-  let variant: NotificationVariant = 'neutral'
-  switch (event.type) {
+/** The parts of an intent the event type selects. */
+interface SessionWording {
+  readonly kind: NotificationKind
+  readonly detail: string
+  readonly variant: NotificationVariant
+}
+
+/** Kind-specific wording of one session event; `null` when it is not one. */
+function sessionWording(
+  session: unknown,
+  type: string,
+  data: Record<string, unknown>,
+  source?: SessionFacts,
+): SessionWording | null {
+  switch (type) {
     case 'turn/end': {
       // A subagent's turn also produces subagent/end; notifying both would
       // duplicate the same completion. Forks are ordinary sessions and stay.
       if (stringOf(headerOf(session)?.origin) === 'subagent') return null
-      const completed = turnCompleted(data.reason)
-      kind = 'turn-end'
-      variant = completed ? 'success' : 'failure'
-      if (completed) {
-        const output = source?.lastOutput?.(facts.sessionId) ?? null
-        detail =
+      if (!turnCompleted(data.reason)) {
+        return { kind: 'turn-end', detail: turnEndText(data.reason), variant: 'failure' }
+      }
+      const sessionId = sessionIdOf(session)
+      const output = sessionId === null ? null : (source?.lastOutput?.(sessionId) ?? null)
+      return {
+        kind: 'turn-end',
+        detail:
           output === null
             ? '任务已完成'
-            : trimTrailingColon(firstParagraph(plainText(output))) || '任务已完成'
-      } else {
-        detail = turnEndText(data.reason)
+            : trimTrailingColon(firstParagraph(plainText(output))) || '任务已完成',
+        variant: 'success',
       }
-      break
     }
     case 'approval/asked':
-      kind = 'approval-asked'
-      detail = approvalText(data)
-      break
+      return { kind: 'approval-asked', detail: approvalText(data), variant: 'neutral' }
     case 'job/settled': {
       // Subagent jobs are reported by `subagent/end`, with the child's title.
       if (stringOf(data.kind) === 'subagent') return null
       const status = stringOf(data.status)
-      kind = 'job-settled'
-      variant = status === 'failed' || status === 'killed' ? 'failure' : 'success'
-      detail = jobSettledText(data)
-      break
+      return {
+        kind: 'job-settled',
+        detail: jobSettledText(data),
+        variant: status === 'failed' || status === 'killed' ? 'failure' : 'success',
+      }
     }
     case 'team/task': {
       const task = isRecord(data.task) ? data.task : {}
-      kind = 'team-task'
-      variant = stringOf(task.status) === 'completed' ? 'success' : 'pending'
-      detail = teamTaskText(data)
-      break
+      return {
+        kind: 'team-task',
+        detail: teamTaskText(data),
+        variant: stringOf(task.status) === 'completed' ? 'success' : 'pending',
+      }
     }
     case 'compaction/end':
-      kind = 'compaction-end'
-      variant = 'success'
-      detail = '上下文已智能压缩'
-      break
+      return { kind: 'compaction-end', detail: '上下文已智能压缩', variant: 'success' }
     case 'goal/change': {
       const text = goalText(data)
       if (text === null) return null
       const goal = isRecord(data.goal) ? data.goal : {}
-      kind = 'goal-changed'
-      variant =
-        stringOf(data.operation) === 'block' || stringOf(goal.phase) === 'blocked'
-          ? 'failure'
-          : 'success'
-      detail = text
-      break
+      return {
+        kind: 'goal-changed',
+        detail: text,
+        variant:
+          stringOf(data.operation) === 'block' || stringOf(goal.phase) === 'blocked'
+            ? 'failure'
+            : 'success',
+      }
     }
     case 'user/message': {
       const sourceKind = isRecord(data.source) ? stringOf(data.source.kind) : null
       if (sourceKind !== 'schedule') return null
-      kind = 'schedule'
-      detail = scheduleText(data)
-      break
+      return { kind: 'schedule', detail: scheduleText(data), variant: 'neutral' }
     }
     default:
       return null
   }
-
-  return { ...facts, kind, detail, variant }
 }
 
 /** Map one `subagent/end` service event to a session-targeted notification. */

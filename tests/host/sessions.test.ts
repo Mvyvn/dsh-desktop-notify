@@ -84,6 +84,26 @@ describe('intentFromSessionEvent', () => {
     })
   })
 
+  it('reads session facts only for an event that notifies', () => {
+    let titleReads = 0
+    const counting: SessionFacts = {
+      ...facts,
+      get(name) {
+        if (name !== 'sessionTitle') return facts.get?.(name)
+        return {
+          get: () => {
+            titleReads += 1
+            return { title: '修复登录' }
+          },
+        }
+      },
+    }
+    expect(intentFromSessionEvent(session, event('step/end'), counting)).toBeNull()
+    expect(titleReads).toBe(0)
+    expect(intentFromSessionEvent(session, event('turn/end'), counting)).not.toBeNull()
+    expect(titleReads).toBe(1)
+  })
+
   it('uses the real session title and workspace from DSH', () => {
     const intent = intentFromSessionEvent(
       session,

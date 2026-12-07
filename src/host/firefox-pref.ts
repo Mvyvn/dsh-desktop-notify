@@ -398,7 +398,7 @@ export function createFirefoxPrefManager(options: FirefoxPrefOptions = {}): Fire
       if (!supported || !local || profile === undefined) {
         return { snapshot, profilePath: null }
       }
-      const error = writeBlock(join(profile.path, 'user.js'), action === 'set' ? false : true)
+      const error = writeBlock(join(profile.path, 'user.js'), action !== 'set')
       return {
         snapshot: snapshotOf(profile, supported, local),
         profilePath: error === null ? profile.path : null,
