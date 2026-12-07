@@ -40,33 +40,34 @@ export interface PresenceDocument {
   removeEventListener(type: 'visibilitychange', listener: () => void): void
 }
 
+/** One DOM event presence listens to. */
+type PresenceEvent =
+  | 'focus'
+  | 'blur'
+  | 'hashchange'
+  | 'pagehide'
+  | 'keydown'
+  | 'pointerdown'
+  | 'wheel'
+  | 'scroll'
+
+/** Listener options presence uses; only passive and capture matter. */
+interface PresenceListenerOptions {
+  readonly passive?: boolean
+  readonly capture?: boolean
+}
+
 /** Window surface used by presence. */
 export interface PresenceWindow {
   addEventListener(
-    type:
-      | 'focus'
-      | 'blur'
-      | 'hashchange'
-      | 'pagehide'
-      | 'keydown'
-      | 'pointerdown'
-      | 'wheel'
-      | 'scroll',
+    type: PresenceEvent,
     listener: () => void,
-    options?: { readonly passive?: boolean; readonly capture?: boolean },
+    options?: PresenceListenerOptions,
   ): void
   removeEventListener(
-    type:
-      | 'focus'
-      | 'blur'
-      | 'hashchange'
-      | 'pagehide'
-      | 'keydown'
-      | 'pointerdown'
-      | 'wheel'
-      | 'scroll',
+    type: PresenceEvent,
     listener: () => void,
-    options?: { readonly passive?: boolean; readonly capture?: boolean },
+    options?: PresenceListenerOptions,
   ): void
 }
 
@@ -119,6 +120,46 @@ export function readPagePermission(): PagePermission {
 }
 
 /**
+ * Wire the DOM events presence cares about; returns the remover.
+ *
+ * Kept apart from the report state machine so the event table reads as one
+ * list: what wakes a report, what closes it, and what only means "still here".
+ */
+function wireEvents(
+  targets: { readonly document: PresenceDocument; readonly window: PresenceWindow },
+  handlers: {
+    readonly reportState: () => void
+    readonly onPageHide: () => void
+    readonly onActivity: () => void
+  },
+): () => void {
+  const { document, window } = targets
+  const { reportState, onPageHide, onActivity } = handlers
+  window.addEventListener('focus', reportState)
+  window.addEventListener('blur', reportState)
+  window.addEventListener('hashchange', reportState)
+  window.addEventListener('pagehide', onPageHide)
+  document.addEventListener('visibilitychange', reportState)
+  window.addEventListener('keydown', onActivity)
+  window.addEventListener('pointerdown', onActivity)
+  window.addEventListener('wheel', onActivity, { passive: true })
+  // Scroll does not bubble, so the capture phase is what sees it.
+  window.addEventListener('scroll', onActivity, { passive: true, capture: true })
+
+  return () => {
+    window.removeEventListener('focus', reportState)
+    window.removeEventListener('blur', reportState)
+    window.removeEventListener('hashchange', reportState)
+    window.removeEventListener('pagehide', onPageHide)
+    document.removeEventListener('visibilitychange', reportState)
+    window.removeEventListener('keydown', onActivity)
+    window.removeEventListener('pointerdown', onActivity)
+    window.removeEventListener('wheel', onActivity)
+    window.removeEventListener('scroll', onActivity, { capture: true })
+  }
+}
+
+/**
  * Wire one page's DOM events to reports.
  *
  * The caller owns the page id and the session source; this function only
@@ -160,50 +201,27 @@ export function createPresence(options: PresenceOptions): Presence {
     )
   }
 
-  const onFocus = (): void => {
-    report(false, false, false)
-  }
-  const onBlur = (): void => {
-    report(false, false, false)
-  }
-  const onVisibility = (): void => {
-    report(false, false, false)
-  }
-  const onHash = (): void => {
-    report(false, false, false)
-  }
-  const onPageHide = (): void => {
-    report(true, true, false)
-  }
-  /** Input only sets a flag: no DOM reads, no request per event. */
-  const onActivity = (): void => {
-    activityPending = true
-  }
-
-  window.addEventListener('focus', onFocus)
-  window.addEventListener('blur', onBlur)
-  window.addEventListener('hashchange', onHash)
-  window.addEventListener('pagehide', onPageHide)
-  document.addEventListener('visibilitychange', onVisibility)
-  window.addEventListener('keydown', onActivity)
-  window.addEventListener('pointerdown', onActivity)
-  window.addEventListener('wheel', onActivity, { passive: true })
-  // Scroll does not bubble, so the capture phase is what sees it.
-  window.addEventListener('scroll', onActivity, { passive: true, capture: true })
+  const unwire = wireEvents(
+    { document, window },
+    {
+      reportState: () => {
+        report(false, false, false)
+      },
+      onPageHide: () => {
+        report(true, true, false)
+      },
+      /** Input only sets a flag: no DOM reads, no request per event. */
+      onActivity: () => {
+        activityPending = true
+      },
+    },
+  )
 
   return {
     dispose() {
       if (disposed) return
       disposed = true
-      window.removeEventListener('focus', onFocus)
-      window.removeEventListener('blur', onBlur)
-      window.removeEventListener('hashchange', onHash)
-      window.removeEventListener('pagehide', onPageHide)
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('keydown', onActivity)
-      window.removeEventListener('pointerdown', onActivity)
-      window.removeEventListener('wheel', onActivity)
-      window.removeEventListener('scroll', onActivity, { capture: true })
+      unwire()
     },
     reportNow(keepalive = false) {
       report(keepalive, false, false)
