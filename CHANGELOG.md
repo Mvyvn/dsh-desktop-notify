@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [3.0.0-rc.2] - 2026-12-08
+
 ### Added
 
 - `❓ DSH 等待你的回答`: the `user-questions/request` waterfall and `tool/ptc-dispatch` sub-calls announce a prompt. A five-second key scoped by session and text keeps one prompt from announcing twice.
