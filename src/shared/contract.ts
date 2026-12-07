@@ -210,6 +210,13 @@ export interface PageReport {
 export interface PageReportResponse {
   readonly accepted: boolean
   readonly reason?: 'stale' | 'capacity'
+  /**
+   * `reconnect` means the host has no delivery stream for this page, so the
+   * page rebuilds it. The client's own retries cover a short host restart; a
+   * longer gap is only visible from the host side, and the next report is the
+   * cheapest place to say so.
+   */
+  readonly stream?: 'reconnect'
 }
 
 /** Result a click handler reports after trying to reach its target. */

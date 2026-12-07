@@ -174,6 +174,8 @@ export interface EventStreamOptions {
 /** The running stream. */
 export interface EventStream {
   start(): void
+  /** Rebuild the stream on the host's request; a no-op while one is running. */
+  reconnect(): void
   dispose(): void
   readonly connected: boolean
 }
@@ -185,6 +187,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
   const retryDelayMs = options.retryDelayMs ?? 3_000
   let controller: AbortController | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let listening = false
   let disposed = false
   let stopped = false
   let connecting = false
@@ -304,11 +307,25 @@ export function createEventStream(options: EventStreamOptions): EventStream {
     }
   }
 
+  const listen = (): void => {
+    if (listening) return
+    listening = true
+    options.window.addEventListener('online', onOnline)
+    options.document.addEventListener('visibilitychange', onVisibility)
+  }
+
   return {
     start() {
-      if (disposed || connecting || open) return
-      options.window.addEventListener('online', onOnline)
-      options.document.addEventListener('visibilitychange', onVisibility)
+      if (disposed) return
+      listen()
+      if (connecting || open) return
+      void connect()
+    },
+    reconnect() {
+      // Asked for by the host, which can see that this page holds no stream
+      // long after the three local retries are spent. A stream the host ended
+      // on purpose (`bye`, 401) is not resurrected here.
+      if (disposed || stopped || connecting || open) return
       void connect()
     },
     dispose() {
@@ -318,6 +335,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
       controller?.abort()
       options.window.removeEventListener('online', onOnline)
       options.document.removeEventListener('visibilitychange', onVisibility)
+      listening = false
     },
     get connected() {
       return open

@@ -56,6 +56,7 @@ interface Chain {
   readonly registry: PageRegistry
   readonly presence: ReturnType<typeof createPresence>
   readonly document: FakeDocument
+  readonly window: FakeWindow
   now(): number
   advance(ms: number): void
   sent(): number
@@ -89,6 +90,7 @@ function chain(beatAfterMs: number): Chain {
     registry,
     presence,
     document,
+    window,
     now: () => nowMs,
     advance: (ms) => {
       nowMs += ms
@@ -147,6 +149,23 @@ describe('idle page presence', () => {
     expect(
       silenceReason({ mode: 'session', sessionId: 'session-a', pages, now: test.now() }),
     ).toBeNull()
+    test.presence.dispose()
+  })
+
+  it('keeps silence on while the reader is active', () => {
+    const test = chain(LIMITS.presenceBeatMs)
+    test.document.focused = true
+    test.presence.reportNow()
+    for (let elapsed = 0; elapsed < 3 * 60 * 1000; elapsed += PING_MS) {
+      test.advance(PING_MS)
+      test.window.emit('scroll')
+      test.presence.pulse()
+    }
+    const pages = test.registry.deliveryPages()
+    // Input rides on the keepalive answer, so reading keeps the window open.
+    expect(silenceReason({ mode: 'session', sessionId: 'session-a', pages, now: test.now() })).toBe(
+      'watching-session',
+    )
     test.presence.dispose()
   })
 

@@ -26,6 +26,10 @@ class FakeTarget {
   emit(type: string): void {
     for (const listener of this.listeners.get(type) ?? []) listener()
   }
+
+  count(type: string): number {
+    return this.listeners.get(type)?.size ?? 0
+  }
 }
 
 class FakeDocument extends FakeTarget {
@@ -251,5 +255,73 @@ describe('createEventStream', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(2)
     })
     stream.dispose()
+  })
+
+  it('rebuilds the stream on the host request after the retries are spent', async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }))
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: new FakeDocument() as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      onDelivery: () => undefined,
+      retryDelayMs: 5,
+    })
+    stream.start()
+    await vi.waitFor(() => {
+      // The initial attempt and its three single-shot retries.
+      expect(fetchImpl).toHaveBeenCalledTimes(4)
+    })
+    stream.reconnect()
+    await vi.waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalledTimes(5)
+    })
+    stream.dispose()
+  })
+
+  it('does not resurrect a stream the host ended', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(streamOf('event: bye\ndata: {"reason":"shutdown"}\n\n'), { status: 200 }),
+    )
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: new FakeDocument() as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      onDelivery: () => undefined,
+      retryDelayMs: 5,
+    })
+    stream.start()
+    await vi.waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    stream.reconnect()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    stream.dispose()
+  })
+
+  it('registers its transport listeners once across repeated starts', async () => {
+    const document = new FakeDocument()
+    const window = new FakeWindow()
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }))
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: document as unknown as Document,
+      window: window as unknown as Window,
+      onDelivery: () => undefined,
+      retryDelayMs: 60_000,
+    })
+    stream.start()
+    stream.start()
+    expect(window.count('online')).toBe(1)
+    expect(document.count('visibilitychange')).toBe(1)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    stream.dispose()
+    expect(window.count('online')).toBe(0)
+    expect(document.count('visibilitychange')).toBe(0)
   })
 })

@@ -16,8 +16,6 @@ import {
   CLIENT_HEADER,
   CLIENT_HEADER_VALUE,
   type Delivery,
-  LIMITS,
-  type PageReport,
   type Runtime,
 } from '../shared/contract.ts'
 import { makePageId } from '../shared/ids.ts'
@@ -31,33 +29,17 @@ import { type NotificationRegistration, showDelivery } from './notify.ts'
 import { createPageNotifier, type PageNotifier } from './page-notify.ts'
 import { installPermissionPrompt, watchPermission } from './permission-prompt.ts'
 import { createPresence, type Presence } from './presence.ts'
+import { postPageReport } from './report.ts'
 import { detectRuntime } from './runtime.ts'
 import { createSessionTracker } from './session-tracker.ts'
 import { type ReactLike, registerSettingsUi } from './settings-ui.ts'
 import { reportStartup } from './startup.ts'
 import { parseNavigateMessage } from './sw-message.ts'
 
-const REPORT_ENDPOINT = '/dnotify/pages/report'
 const ACK_ENDPOINT = '/dnotify/ack'
 const SW_URL = '/dnotify/sw.js'
 const READY_TIMEOUT_MS = 3_000
 const ACK_TIMEOUT_MS = 1_500
-
-function sendReport(report: PageReport, keepalive: boolean): void {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    [CLIENT_HEADER]: CLIENT_HEADER_VALUE,
-  }
-  void fetch(REPORT_ENDPOINT, {
-    method: 'POST',
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    keepalive,
-    body: JSON.stringify(report),
-    ...(keepalive ? {} : { signal: AbortSignal.timeout(5_000) }),
-  }).catch(() => undefined)
-}
 
 function postAck(report: AckReport): void {
   void fetch(ACK_ENDPOINT, {
@@ -116,6 +98,9 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     },
   })
 
+  // Set once the stream exists: a report response can ask for a rebuild.
+  let requestReconnect: () => void = () => undefined
+
   const presence: Presence = createPresence({
     pageId,
     runtime,
@@ -124,10 +109,13 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     location,
     getSessionId: () => tracker.current(),
     getBrowserReady: () => browserReady,
-    // The web host only delivers to a page whose presence is inside the idle
-    // window; the desktop lane is decided by the attached stream instead.
-    beatAfterMs: runtime === 'web' ? LIMITS.presenceBeatMs : 0,
-    send: sendReport,
+    // The beat keeps the delivery window open on the web host and carries
+    // input for the silence decision in both runtimes.
+    send: (report, keepalive) => {
+      void postPageReport(report, { keepalive }).then((result) => {
+        if (result.reconnect) requestReconnect()
+      })
+    },
   })
   reportNow = () => {
     presence.reportNow()
@@ -237,6 +225,9 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       navigation.dispatch(command.target)
     },
   })
+  requestReconnect = () => {
+    stream.reconnect()
+  }
 
   const onWorkerMessage = (event: MessageEvent): void => {
     const parsed = parseNavigateMessage(event.data)

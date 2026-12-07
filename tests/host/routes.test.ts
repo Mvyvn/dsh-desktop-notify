@@ -290,7 +290,8 @@ describe('page reports and acknowledgements', () => {
       body: reportBody(),
     })
     expect(first.status).toBe(200)
-    expect(await first.json()).toEqual({ accepted: true })
+    // No stream holds this page, so the answer also asks for one.
+    expect(await first.json()).toEqual({ accepted: true, stream: 'reconnect' })
     expect(w.registry.size).toBe(1)
 
     const stale = await fetch(`${w.base}/dnotify/pages/report`, {
@@ -298,7 +299,18 @@ describe('page reports and acknowledgements', () => {
       headers: { ...ownerClient, 'content-type': 'application/json' },
       body: reportBody({ seq: 1, focused: false }),
     })
-    expect(await stale.json()).toEqual({ accepted: false, reason: 'stale' })
+    expect(await stale.json()).toEqual({ accepted: false, reason: 'stale', stream: 'reconnect' })
+  })
+
+  it('drops the reconnect request once the page holds a stream', async () => {
+    const w = await world()
+    w.registry.attach(asPageId('p_0123456789abcdef'))
+    const response = await fetch(`${w.base}/dnotify/pages/report`, {
+      method: 'POST',
+      headers: { ...ownerClient, 'content-type': 'application/json' },
+      body: reportBody(),
+    })
+    expect(await response.json()).toEqual({ accepted: true })
   })
 
   it('rejects malformed and oversized bodies', async () => {

@@ -231,3 +231,75 @@ describe('presence report shape', () => {
     ])
   })
 })
+
+describe('input attention', () => {
+  function beatFixture() {
+    let nowMs = 1_000_000
+    const document = new FakeDocument()
+    const window = new FakeWindow()
+    const sent: PageReport[] = []
+    const presence = createPresence({
+      pageId: 'p_0123456789abcdef',
+      runtime: 'web',
+      document: document as unknown as Document,
+      window: window as unknown as Window,
+      location: { pathname: '/', search: '', hash: '' },
+      getSessionId: () => null,
+      getPermission: () => 'granted',
+      getBrowserReady: () => true,
+      beatAfterMs: 60_000,
+      now: () => nowMs,
+      send: (report) => {
+        sent.push(report)
+      },
+    })
+    return {
+      window,
+      presence,
+      sent,
+      advance: (ms: number) => {
+        nowMs += ms
+      },
+    }
+  }
+
+  it('turns the next keepalive into an event report after input', () => {
+    const test = beatFixture()
+    test.presence.reportNow()
+    test.advance(60_000)
+    test.presence.pulse()
+    test.window.emit('keydown')
+    test.advance(60_000)
+    test.presence.pulse()
+    expect(test.sent.map((report) => report.beat === true)).toEqual([false, true, false])
+    test.presence.dispose()
+  })
+
+  it('listens to cheap input only and removes every listener on dispose', () => {
+    const test = beatFixture()
+    expect(test.window.count('keydown')).toBe(1)
+    expect(test.window.count('pointerdown')).toBe(1)
+    expect(test.window.count('wheel')).toBe(1)
+    expect(test.window.count('scroll')).toBe(1)
+    // Pointer movement is high-frequency and adds nothing to a minute window.
+    expect(test.window.count('pointermove')).toBe(0)
+    test.presence.dispose()
+    expect(test.window.count('keydown')).toBe(0)
+    expect(test.window.count('scroll')).toBe(0)
+    test.window.emit('keydown')
+    test.advance(60_000)
+    test.presence.pulse()
+    expect(test.sent).toHaveLength(0)
+  })
+
+  it('keeps reporting a beat without input', () => {
+    const test = beatFixture()
+    test.presence.reportNow()
+    test.advance(60_000)
+    test.presence.pulse()
+    test.advance(60_000)
+    test.presence.pulse()
+    expect(test.sent.map((report) => report.beat === true)).toEqual([false, true, true])
+    test.presence.dispose()
+  })
+})

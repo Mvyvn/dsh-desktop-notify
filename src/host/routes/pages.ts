@@ -68,11 +68,17 @@ export function createPageReportHandler(deps: PageReportDeps): WebRouteLike['han
     }
 
     const result = deps.registry.report(pageId, report)
+    // A report from a page with no stream means the connection died and the
+    // client's own retries are spent; the response is the cheapest way to ask
+    // for a rebuild. A report that races the initial attach arrives with
+    // `streams === 0` too, and there the page is already connecting.
+    const reconnect =
+      (deps.registry.get(pageId)?.streams ?? 0) === 0 ? { stream: 'reconnect' as const } : {}
     if (!result.accepted) {
-      sendJson(res, 200, { accepted: false, reason: result.reason })
+      sendJson(res, 200, { accepted: false, reason: result.reason, ...reconnect })
       return
     }
     if (result.inconsistent) deps.logger.warn({ pageId }, 'report.inconsistent')
-    sendJson(res, 200, { accepted: true })
+    sendJson(res, 200, { accepted: true, ...reconnect })
   }
 }

@@ -17,6 +17,11 @@
  * as attention, so the silence policy still treats a page nobody touched as
  * unattended. Driving the beat from the keepalive rather than a timer keeps the
  * "no polling" rule: a page with no stream beats nothing.
+ *
+ * Input is tracked the same cheap way: `keydown`, `pointerdown`, `wheel`, and
+ * `scroll` only write one timestamp, and the next keepalive answer carries it
+ * as an event report instead of a beat. Reading a long answer therefore keeps
+ * the silence window open without a single extra request.
  */
 
 import {
@@ -37,10 +42,31 @@ export interface PresenceDocument {
 
 /** Window surface used by presence. */
 export interface PresenceWindow {
-  addEventListener(type: 'focus' | 'blur' | 'hashchange' | 'pagehide', listener: () => void): void
-  removeEventListener(
-    type: 'focus' | 'blur' | 'hashchange' | 'pagehide',
+  addEventListener(
+    type:
+      | 'focus'
+      | 'blur'
+      | 'hashchange'
+      | 'pagehide'
+      | 'keydown'
+      | 'pointerdown'
+      | 'wheel'
+      | 'scroll',
     listener: () => void,
+    options?: { readonly passive?: boolean; readonly capture?: boolean },
+  ): void
+  removeEventListener(
+    type:
+      | 'focus'
+      | 'blur'
+      | 'hashchange'
+      | 'pagehide'
+      | 'keydown'
+      | 'pointerdown'
+      | 'wheel'
+      | 'scroll',
+    listener: () => void,
+    options?: { readonly passive?: boolean; readonly capture?: boolean },
   ): void
 }
 
@@ -105,6 +131,8 @@ export function createPresence(options: PresenceOptions): Presence {
   let seq = 0
   let disposed = false
   let lastReportMs = 0
+  /** Input arrived since the last report; cleared when one is sent. */
+  let activityPending = false
 
   const report = (keepalive: boolean, forcedHidden: boolean, beat: boolean): void => {
     if (disposed) return
@@ -113,6 +141,7 @@ export function createPresence(options: PresenceOptions): Presence {
     const focused = visibility === 'visible' && document.hasFocus()
     seq += 1
     lastReportMs = now()
+    if (!beat) activityPending = false
     const path = `${location.pathname}${location.search}${location.hash}`.slice(0, PATH_MAX)
     options.send(
       {
@@ -146,12 +175,21 @@ export function createPresence(options: PresenceOptions): Presence {
   const onPageHide = (): void => {
     report(true, true, false)
   }
+  /** Input only sets a flag: no DOM reads, no request per event. */
+  const onActivity = (): void => {
+    activityPending = true
+  }
 
   window.addEventListener('focus', onFocus)
   window.addEventListener('blur', onBlur)
   window.addEventListener('hashchange', onHash)
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('keydown', onActivity)
+  window.addEventListener('pointerdown', onActivity)
+  window.addEventListener('wheel', onActivity, { passive: true })
+  // Scroll does not bubble, so the capture phase is what sees it.
+  window.addEventListener('scroll', onActivity, { passive: true, capture: true })
 
   return {
     dispose() {
@@ -162,6 +200,10 @@ export function createPresence(options: PresenceOptions): Presence {
       window.removeEventListener('hashchange', onHash)
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('keydown', onActivity)
+      window.removeEventListener('pointerdown', onActivity)
+      window.removeEventListener('wheel', onActivity)
+      window.removeEventListener('scroll', onActivity, { capture: true })
     },
     reportNow(keepalive = false) {
       report(keepalive, false, false)
@@ -169,7 +211,11 @@ export function createPresence(options: PresenceOptions): Presence {
     pulse() {
       if (disposed || !Number.isFinite(beatAfterMs) || beatAfterMs <= 0) return
       if (lastReportMs === 0 || now() - lastReportMs < beatAfterMs) return
-      report(false, false, true)
+      // Input since the last report means the user is still here; carrying it
+      // as an event report refreshes attention, a plain beat would not.
+      const active = activityPending
+      activityPending = false
+      report(false, false, !active)
     },
     get seq() {
       return seq

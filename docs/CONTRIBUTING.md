@@ -81,7 +81,7 @@ npm run verify
 
 - 单次 `setTimeout`/`AbortSignal.timeout`：防抖、合并窗口、请求超时、退避重试的单个延迟。必须可取消、有上限，并在 dispose 时清除。
 - SSE 的 `: ping` 注释保活：穿过中间层空闲超时；页面收到注释时按“距上次上报是否超过 `presenceBeatMs`”决定是否回一次 `beat` 上报，因此空闲页面也只有一个已有连接上的低频写，没有新定时器。
-- 操作系统或浏览器提供的事件回调：`focus`、`blur`、`visibilitychange`、`pagehide`、`notificationclick`、D-Bus `ActionInvoked`、SSE `close`。
+- 操作系统或浏览器提供的事件回调：`focus`、`blur`、`visibilitychange`、`pagehide`、`notificationclick`、D-Bus `ActionInvoked`、SSE `close`；键入、单击、滚轮与滚动只允许写一个“有输入”标志位，由下一次上报携带，不在事件里发请求。
 - `EventSource` 自带重连；重连触发只来自 `online`、`visibilitychange`、连接错误，不来自定时器。
 
 重连与等待：

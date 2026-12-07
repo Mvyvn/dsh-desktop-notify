@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 ### Changed
 
 - A page that has been idle for longer than the delivery window no longer loses the browser channel: the host writes a keepalive comment on the SSE stream (every 25 s) and the page answers with a presence beat at most once a minute, so presence stays inside `pageIdleMs` without a timer of its own. The beat only refreshes liveness; silence is still decided by the last user event (`attentionMs`), which a beat never moves.
+- Reading a long answer keeps the silence window open. `keydown`, `pointerdown`, `wheel` and `scroll` only set a flag, and the next keepalive answer reports it as a user event instead of a beat — no extra request, no timer, and `pointermove` is deliberately not listened to.
+- `POST /dnotify/pages/report` answers `{ stream: 'reconnect' }` when the page holds no delivery stream; the page rebuilds the SSE connection on its next report instead of waiting for a tab switch or a manual reload.
 
 ### Fixed
 
@@ -16,6 +18,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - A native Toast click that found an attached page parked the OS-opened browser tab on a static explanation page. The tab is now redirected to the authenticated deep link after the SSE `navigate`, so the click lands in DSH instead of a dead end; the token never appears in the redirect.
 - The native delivery log now carries the lane reason (`no-page`, `page-idle`, `permission`, `browser-ready`, `browser-disabled`, `desktop-no-page`), so a silent channel switch is diagnosable without debug logging.
 - `POST /dnotify/pages/report` accepts the optional `beat` flag; a report without it still counts as attention, so an older page bundle keeps its silence behaviour.
+- A page whose SSE stream died after the client's three single-shot retries stayed without delivery until the tab was switched or reloaded; the next presence report now asks for a rebuild.
 
 ## [3.0.0-rc.3] - 2026-12-08
 
