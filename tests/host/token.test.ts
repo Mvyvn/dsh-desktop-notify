@@ -272,14 +272,18 @@ describe('token key file', () => {
   })
 
   it('replaces a symlinked key instead of reading through it', async () => {
-    if (process.platform === 'win32') return
     const dir = await tempDir()
     const path = tokenKeyPath(dir)
     await mkdir(join(dir, 'state', 'dsh-desktop-notify'), { recursive: true })
     const outside = join(dir, 'outside.key')
     const key = new Uint8Array(32).fill(9)
     await writeFile(outside, key, { mode: 0o600 })
-    await symlink(outside, path)
+    try {
+      await symlink(outside, path)
+    } catch {
+      // Windows without Developer Mode cannot create a file symlink.
+      return
+    }
     const loaded = await loadOrCreateSecret(path, deterministicRandom)
     expect(loaded.degraded).toBe(false)
     expect(loaded.secret.equals(Buffer.from(key))).toBe(false)

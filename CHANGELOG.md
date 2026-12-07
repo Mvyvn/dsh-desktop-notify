@@ -16,8 +16,9 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ### Fixed
 
-- A web deep link is based on the captured root-token URL only after the host answers that exchange below 400, and only when the request carried no existing DSH session cookie. A forged `?token=` can no longer replace the authenticated entry URL.
-- The token key file is opened with `O_NOFOLLOW` and checked by descriptor: a symlink, a multiply linked file, a foreign owner or an over-permissive mode is repaired or replaced instead of trusted.
+- A web deep link is based on the captured root-token URL only after the host answers that exchange below 400, and only when the request carried no existing DSH session cookie. Several exchanges may be in flight, so a rejected request cannot hide the accepted one. A forged `?token=` can no longer replace the authenticated entry URL.
+- The token key file is rejected when `lstat` reports a symlink or the descriptor names a different file; a multiply linked file, a foreign owner or an over-permissive mode is repaired or replaced instead of trusted.
+- A click whose activation throws returns its token reservation, so a path that produced no effect does not burn the notification.
 - A Firefox profile directory linked outside the Firefox root is no longer a write target, and the restart helper closes only windows owned by a running `firefox.exe`.
 - A huge or sparse `sessionId` array stops being walked once the visit budget is spent instead of iterating every element.
 - The SSE keepalive is skipped while the socket is under backpressure, so a blocked page cannot have a delivery evicted by a ping.

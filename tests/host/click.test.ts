@@ -2,7 +2,7 @@
 // Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
 
 import { describe, expect, it, vi } from 'vitest'
-import { createActivator } from '../../src/host/activator.ts'
+import { type Activator, createActivator } from '../../src/host/activator.ts'
 import type { LoggerLike } from '../../src/host/dsh.ts'
 import { EntryUrlCapture } from '../../src/host/entry-url.ts'
 import type { Launcher } from '../../src/host/launcher.ts'
@@ -276,6 +276,37 @@ describe('createActivateHandler', () => {
       invalid.asResponse(),
     )
     expect(invalid.statusCode).toBe(403)
+  })
+
+  it('returns the reservation when activation throws', async () => {
+    const test = activateSetup()
+    const activator = {
+      activate: vi.fn(async () => {
+        throw new Error('boom')
+      }),
+    } as unknown as Activator
+    const handler = createActivateHandler({
+      token: test.token,
+      activator,
+      limiter: createRateLimiter({ windowMs: 60_000, limit: 10 }),
+      runtime: () => 'web',
+      now: () => NOW,
+    })
+    const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
+    const first = new FakeResponse()
+    await handler(
+      fakeRequest({ url: `/dnotify/activate?t=${raw}`, method: 'POST' }),
+      first.asResponse(),
+    )
+    expect(first.statusCode).toBe(500)
+    // The token was released: the retry fails the same way, not as a replay.
+    const second = new FakeResponse()
+    await handler(
+      fakeRequest({ url: `/dnotify/activate?t=${raw}`, method: 'POST' }),
+      second.asResponse(),
+    )
+    expect(second.statusCode).toBe(500)
+    expect(second.body).not.toContain('/token-reused')
   })
 
   it('rejects a forwarded URL that already opened its target', async () => {

@@ -62,7 +62,15 @@ export function createActivateHandler(deps: ActivateRouteDeps): WebRouteLike['ha
       deps.token.release(claimed.claims.jti)
     }
 
-    const outcome = await deps.activator.activate(claimed.target, 'protocol')
+    let outcome: Awaited<ReturnType<Activator['activate']>>
+    try {
+      outcome = await deps.activator.activate(claimed.target, 'protocol')
+    } catch {
+      // Nothing was reached, so the token must not stay spent.
+      release()
+      sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/activate')
+      return
+    }
     const record = (result: AckResult, pageId: string | null = null): void => {
       deps.recordClick?.({
         clickId: outcome.clickId,

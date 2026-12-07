@@ -39,6 +39,15 @@ export const DEEP_LINK_KEY = 'dsh-notify'
  */
 const AUTH_COOKIE = /(?:^|;\s*)dsh-auth-[A-Za-z0-9_-]+=/
 
+/**
+ * Candidates whose responses may still be in flight.
+ *
+ * One slot would let a single slow or rejected `?token=` request hide the real
+ * exchange that arrives while it is pending; the set is small because only the
+ * request/response window matters.
+ */
+const MAX_PENDING = 4
+
 /** Build one deep link on top of an absolute base URL. */
 export function buildDeepLink(base: string, target: ClickTarget): string {
   const url = new URL(base)
@@ -56,8 +65,8 @@ export function buildDeepLink(base: string, target: ClickTarget): string {
 export class EntryUrlCapture {
   private captured: string | undefined
   private source: 'event' | 'request' | undefined
-  /** Candidate seen on the wire whose response has not finished yet. */
-  private pending: string | undefined
+  /** Candidates seen on the wire whose responses have not finished yet. */
+  private readonly pending = new Set<string>()
   private readonly origin: () => string
 
   /** @param origin - current server origin; may throw before the listener binds. */
@@ -85,7 +94,7 @@ export class EntryUrlCapture {
       if (parsed.username !== '' || parsed.password !== '') continue
       this.captured = entry.url
       this.source = 'event'
-      this.pending = undefined
+      this.pending.clear()
       return
     }
   }
@@ -101,14 +110,15 @@ export class EntryUrlCapture {
    * same way; its deep links then fall back to the bare origin, which that
    * browser can still resolve. The caller must report the response outcome with
    * {@link confirm} or {@link discard}; a candidate never becomes the entry base
-   * on its own.
+   * on its own. Several candidates may be in flight at once, so a rejected
+   * request cannot hide the accepted one.
    */
   captureRequest(
     raw: string,
     method: string | undefined = 'GET',
     cookies: string | undefined = undefined,
   ): string | null {
-    if (this.source !== undefined || this.pending !== undefined || method !== 'GET') return null
+    if (this.source !== undefined || method !== 'GET') return null
     if (cookies !== undefined && AUTH_COOKIE.test(cookies)) return null
     let url: URL
     try {
@@ -119,8 +129,16 @@ export class EntryUrlCapture {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     if (url.pathname !== '/' || !url.searchParams.has('token')) return null
     if (url.username !== '' || url.password !== '') return null
-    this.pending = url.toString()
-    return this.pending
+    const candidate = url.toString()
+    if (this.pending.has(candidate)) return null
+    // One slow or forged request must not hide the real exchange: keep a small
+    // set and let the newest candidate evict the oldest when it is full.
+    if (this.pending.size >= MAX_PENDING) {
+      const oldest = this.pending.values().next().value
+      if (oldest !== undefined) this.pending.delete(oldest)
+    }
+    this.pending.add(candidate)
+    return candidate
   }
 
   /**
@@ -132,8 +150,7 @@ export class EntryUrlCapture {
    * the accepted exchange.
    */
   confirm(candidate: string, statusCode: number): void {
-    if (this.pending !== candidate) return
-    this.pending = undefined
+    if (!this.pending.delete(candidate)) return
     if (statusCode < 200 || statusCode >= 400) return
     if (this.source !== undefined) return
     this.captured = candidate
@@ -142,7 +159,7 @@ export class EntryUrlCapture {
 
   /** Forget a candidate whose response ended without confirming it. */
   discard(candidate: string): void {
-    if (this.pending === candidate) this.pending = undefined
+    this.pending.delete(candidate)
   }
 
   /** Whether a credential-bearing entry is held. */
@@ -160,6 +177,6 @@ export class EntryUrlCapture {
   reset(): void {
     this.captured = undefined
     this.source = undefined
-    this.pending = undefined
+    this.pending.clear()
   }
 }

@@ -24,7 +24,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, link, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { LIMITS } from '../shared/contract.ts'
 import { type ClickTarget, decodeTarget, encodeTarget, type TargetKind } from '../shared/target.ts'
@@ -154,14 +154,19 @@ class ConsumedTokens {
   }
 
   reserve(jti: string, expiresAtMs: number, nowMs: number): void {
-    if (nowMs >= this.nextPruneAt) this.prune(nowMs)
+    // Prune on a cadence, not on every reservation: resetting the deadline on
+    // each call would keep a busy process from ever reclaiming expired entries.
+    if (this.nextPruneAt === 0 || nowMs >= this.nextPruneAt) {
+      this.prune(nowMs)
+      this.nextPruneAt = nowMs + PRUNE_INTERVAL_MS
+    }
+    if (this.entries.size >= MAX_RESERVED) this.prune(nowMs)
     while (this.entries.size >= MAX_RESERVED) {
       const oldest = this.entries.keys().next().value
       if (oldest === undefined) break
       this.entries.delete(oldest)
     }
     this.entries.set(jti, expiresAtMs)
-    this.nextPruneAt = nowMs + PRUNE_INTERVAL_MS
   }
 
   release(jti: string): void {
@@ -291,15 +296,16 @@ function isExisting(error: unknown): boolean {
   return code === 'EEXIST' || code === 'EPERM'
 }
 
-/** `O_NOFOLLOW` is POSIX-only; Windows follows the link but `fstat` still runs. */
+/** `O_NOFOLLOW` is POSIX-only; the pre-open check covers the other platforms. */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
 
 /**
  * Read the key through a descriptor and prove it is the file we created.
  *
- * The path is opened once with `O_NOFOLLOW`, then inspected with `fstat` on
- * that descriptor: a symlink swapped in before the open fails, and a file
- * swapped in afterwards cannot change the bytes already bound to the handle.
+ * `lstat` first rejects a symlink or any non-file, including a Windows reparse
+ * point where `O_NOFOLLOW` does not exist. The path is then opened once and
+ * inspected with `fstat` on that descriptor; the device and inode must still be
+ * the ones `lstat` saw, so a path swapped between the two calls is refused.
  * Mode repair uses `fchmod` on the same descriptor, so it cannot touch another
  * path either.
  *
@@ -307,6 +313,13 @@ const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
  * from a file another user controls.
  */
 async function readSecret(path: string): Promise<Buffer | null> {
+  let before: Awaited<ReturnType<typeof lstat>>
+  try {
+    before = await lstat(path)
+  } catch {
+    return null
+  }
+  if (!before.isFile() || before.isSymbolicLink()) return null
   let handle: Awaited<ReturnType<typeof open>>
   try {
     handle = await open(path, constants.O_RDONLY | NO_FOLLOW)
@@ -316,6 +329,7 @@ async function readSecret(path: string): Promise<Buffer | null> {
   try {
     const info = await handle.stat()
     if (!info.isFile()) return null
+    if (info.dev !== before.dev || info.ino !== before.ino) return null
     // A second name for the key file means someone else can read or replace
     // the same inode; refusing it rotates the key on the next start.
     if (info.nlink > 1) return null

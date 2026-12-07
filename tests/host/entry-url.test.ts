@@ -74,6 +74,18 @@ describe('EntryUrlCapture', () => {
     expect(capture.deepLink({ kind: 'none' })).not.toContain('token=garbage')
   })
 
+  it('keeps a real exchange even while another candidate is pending', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    const forged = capture.captureRequest(`${origin}/?token=garbage`)
+    const real = capture.captureRequest(`${origin}/?token=real`)
+    expect(forged).not.toBeNull()
+    expect(real).toBe(`${origin}/?token=real`)
+    capture.confirm(real ?? '', 303)
+    capture.confirm(forged ?? '', 401)
+    expect(capture.available).toBe(true)
+    expect(capture.deepLink({ kind: 'none' })).toContain('token=real')
+  })
+
   it('ignores a root-token request that already carries the DSH session', () => {
     const capture = new EntryUrlCapture(() => origin)
     // DSH redirects such a request too, but it mints no new session, so the

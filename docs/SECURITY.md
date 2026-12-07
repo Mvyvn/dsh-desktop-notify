@@ -33,7 +33,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 - 每条路由显式声明 `anonymous`、`required` 或 `deny`；未知路径拒绝。
 - OS 入口使用 HMAC-SHA256 令牌：`ddn1.<payload>.<signature>`。payload 绑定目标、受众（origin）、过期时间与随机 id；签名使用常量时间比较。
 - 令牌一次性：`/click`、`/activate` 与原生激活共用一个 `jti` 账本，激活前占用，重放返回 409 `token-reused`。没有产生效果的尝试（页面刚断开、打开失败）归还预留，重试语义不变。
-- 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时用 `O_NOFOLLOW` 打开并按描述符校验：只接受普通文件、单一硬链接、当前用户所有；宽松权限用 `fchmod` 收敛，符号链接、他人属主或异常文件被替换而不是信任。状态目录同样收敛到 0700。
+- 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时先 `lstat` 拒绝符号链接（含 Windows 重解析点），再按描述符校验设备/文件标识与单一硬链接；POSIX 上还要求当前用户所有、权限 0600（宽松时 `fchmod` 收敛），Windows 上由状态目录 ACL 承担属主隔离。不符合的文件被替换而不是信任。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
 - `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
 - Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
@@ -48,7 +48,7 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 
 - 令牌密钥、状态目录与 Firefox profile 的写入都先确认目标身份；路径解析与权限检查见上。
 - 重启 Firefox 时只关闭“进程名为 firefox、可执行文件是绝对路径下仍存在的 firefox.exe”的窗口，并用同一份 exe 启动；窗口类名本身不作为身份证明。
-- `powershell.exe` 与 `reg.exe` 使用 `%SystemRoot%` 下的绝对路径，不经过 `PATH` 查找。
+- `powershell.exe` 与 `reg.exe` 使用 `%SystemRoot%` 下的绝对路径，不经过 `PATH` 查找；缺少该环境变量时回退为程序名。
 - Windows Toast 展示经过并发上限（3 并发、8 排队、5 秒等待）；注册失败后 30 秒内不重试，避免循环调用放大为进程风暴。
 
 ## 输入与输出
