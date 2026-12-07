@@ -86,7 +86,20 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
       rejectRateLimited(res, decision, '/dnotify/click')
       return
     }
+    // The token is single-use: reserve it before any side effect, and give the
+    // reservation back only when this attempt reached nothing. A second click
+    // of the same notification must not navigate twice.
+    const claimed = deps.token.consume(raw)
+    if (!claimed.ok) {
+      rejectToken(res, claimed, '/dnotify/click')
+      return
+    }
+    const jti = claimed.claims.jti
+    const release = (): void => {
+      deps.token.release(jti)
+    }
     if (deps.runtime() === 'desktop') {
+      release()
       sendProblem(
         res,
         'desktop-unsupported',
@@ -96,7 +109,7 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
       return
     }
 
-    const target = verified.target
+    const target = claimed.target
     const clickId = makeId()
     const record = (result: AckResult, pageId: string | null = null): void => {
       deps.recordClick?.({
@@ -118,11 +131,13 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
     const plan = planActivation(target, deps.registry.deliveryPages())
     switch (plan.kind) {
       case 'ignore':
+        release()
         sendEmpty(res, 204)
         return
       case 'open-url': {
         const link = target.kind === 'url' ? target.url : deepLink()
         if (link === null) {
+          release()
           record('open-failed')
           sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
           return
@@ -134,6 +149,7 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
       case 'open-deep-link': {
         const link = deepLink()
         if (link === null) {
+          release()
           record('open-failed')
           sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
           return
@@ -145,6 +161,7 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
       case 'deliver': {
         const link = deepLink()
         if (link === null) {
+          release()
           record('open-failed')
           sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
           return
@@ -156,6 +173,7 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
           atMs: deps.now(),
         })
         if (!delivered) {
+          release()
           record('not-ready', plan.pageId)
           sendProblem(res, 'server-busy', '页面连接刚刚断开，请再点一次通知。', '/dnotify/click')
           return

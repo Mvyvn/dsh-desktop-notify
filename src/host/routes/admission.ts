@@ -30,6 +30,10 @@ export function rejectToken(
     sendProblem(res, 'token-expired', '该通知已超过 24 小时，请从 DSH 内重新打开目标。', instance)
     return
   }
+  if (verification.reason === 'token-reused') {
+    sendProblem(res, 'token-reused', '该通知已经打开过，令牌只能使用一次。', instance)
+    return
+  }
   sendProblem(res, 'token-invalid', '通知令牌无效。', instance)
 }
 

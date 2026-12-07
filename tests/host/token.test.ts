@@ -2,7 +2,18 @@
 // Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
 
 import { createHmac } from 'node:crypto'
-import { mkdtemp, readdir, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -154,6 +165,62 @@ describe('token service', () => {
   })
 })
 
+describe('single-use tokens', () => {
+  function counterService() {
+    let issued = 0
+    return createTokenService({
+      secret: SECRET,
+      audience: AUDIENCE,
+      now: () => NOW,
+      random: (bytes) => {
+        issued += 1
+        return new Uint8Array(bytes).fill(issued)
+      },
+    })
+  }
+
+  it('accepts one consume and rejects the replay', () => {
+    const tokens = counterService()
+    const raw = tokens.issue(targets[1] as ClickTarget)
+    expect(tokens.consume(raw).ok).toBe(true)
+    const replay = tokens.consume(raw)
+    expect(replay).toMatchObject({ ok: false, reason: 'token-reused' })
+  })
+
+  it('keeps verification stateless', () => {
+    const tokens = counterService()
+    const raw = tokens.issue(targets[1] as ClickTarget)
+    expect(tokens.verify(raw).ok).toBe(true)
+    expect(tokens.verify(raw).ok).toBe(true)
+    expect(tokens.consume(raw).ok).toBe(true)
+  })
+
+  it('returns a reservation so a retry can still act', () => {
+    const tokens = counterService()
+    const raw = tokens.issue(targets[1] as ClickTarget)
+    const first = tokens.consume(raw)
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    tokens.release(first.claims.jti)
+    expect(tokens.consume(raw).ok).toBe(true)
+  })
+
+  it('does not consume a token that failed verification', () => {
+    const tokens = counterService()
+    expect(tokens.consume('ddn1.bad.bad')).toEqual({ ok: false, reason: 'token-invalid' })
+    const expired = service({ ttlMs: 1 }).issue(targets[0] as ClickTarget)
+    expect(tokens.consume(expired)).toMatchObject({ ok: false, reason: 'token-expired' })
+  })
+
+  it('tracks separate tokens independently', () => {
+    const tokens = counterService()
+    const first = tokens.issue(targets[1] as ClickTarget)
+    const second = tokens.issue(targets[1] as ClickTarget)
+    expect(tokens.consume(first).ok).toBe(true)
+    expect(tokens.consume(second).ok).toBe(true)
+  })
+})
+
 describe('token key file', () => {
   it('creates one 32-byte key and reuses it across loads', async () => {
     const dir = await tempDir()
@@ -183,13 +250,59 @@ describe('token key file', () => {
   it('replaces an invalid key instead of making every token unverifiable', async () => {
     const dir = await tempDir()
     const path = tokenKeyPath(dir)
-    const { mkdir } = await import('node:fs/promises')
     await mkdir(join(dir, 'state', 'dsh-desktop-notify'), { recursive: true })
     await writeFile(path, 'short')
     const loaded = await loadOrCreateSecret(path, deterministicRandom)
     expect(loaded.degraded).toBe(false)
     expect(loaded.secret.byteLength).toBe(32)
     expect((await stat(path)).size).toBe(32)
+  })
+
+  it('repairs a loose key mode without rotating the key', async () => {
+    if (process.platform === 'win32') return
+    const dir = await tempDir()
+    const path = tokenKeyPath(dir)
+    await mkdir(join(dir, 'state', 'dsh-desktop-notify'), { recursive: true })
+    const key = new Uint8Array(32).fill(9)
+    await writeFile(path, key, { mode: 0o644 })
+    await chmod(path, 0o644)
+    const loaded = await loadOrCreateSecret(path, deterministicRandom)
+    expect(loaded.secret.equals(Buffer.from(key))).toBe(true)
+    expect((await stat(path)).mode & 0o777).toBe(0o600)
+  })
+
+  it('replaces a symlinked key instead of reading through it', async () => {
+    if (process.platform === 'win32') return
+    const dir = await tempDir()
+    const path = tokenKeyPath(dir)
+    await mkdir(join(dir, 'state', 'dsh-desktop-notify'), { recursive: true })
+    const outside = join(dir, 'outside.key')
+    const key = new Uint8Array(32).fill(9)
+    await writeFile(outside, key, { mode: 0o600 })
+    await symlink(outside, path)
+    const loaded = await loadOrCreateSecret(path, deterministicRandom)
+    expect(loaded.degraded).toBe(false)
+    expect(loaded.secret.equals(Buffer.from(key))).toBe(false)
+    expect((await readFile(outside)).equals(Buffer.from(key))).toBe(true)
+    expect((await lstat(path)).isSymbolicLink()).toBe(false)
+    expect((await stat(path)).size).toBe(32)
+  })
+
+  it('replaces a multiply linked key', async () => {
+    if (process.platform === 'win32') return
+    const dir = await tempDir()
+    const path = tokenKeyPath(dir)
+    await mkdir(join(dir, 'state', 'dsh-desktop-notify'), { recursive: true })
+    const outside = join(dir, 'shared.key')
+    const key = new Uint8Array(32).fill(9)
+    await writeFile(outside, key, { mode: 0o600 })
+    await link(outside, path)
+    expect((await stat(path)).nlink).toBe(2)
+    const loaded = await loadOrCreateSecret(path, deterministicRandom)
+    expect(loaded.degraded).toBe(false)
+    expect(loaded.secret.equals(Buffer.from(key))).toBe(false)
+    expect((await readFile(outside)).equals(Buffer.from(key))).toBe(true)
+    expect((await stat(path)).nlink).toBe(1)
   })
 
   it('degrades instead of throwing when the state directory cannot be created', async () => {

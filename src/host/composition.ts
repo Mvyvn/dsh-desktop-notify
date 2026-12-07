@@ -115,6 +115,12 @@ function lazyTokenService(secret: Uint8Array, origin: () => string): TokenServic
     verify(raw: string, nowMs?: number) {
       return current().verify(raw, nowMs)
     },
+    consume(raw: string, nowMs?: number) {
+      return current().consume(raw, nowMs)
+    },
+    release(jti: string) {
+      current().release(jti)
+    },
   }
 }
 
@@ -231,16 +237,30 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   )
   ctx.effect(
     () =>
-      ctx.on('webserver/request', (req, _res, next) => {
+      ctx.on('webserver/request', (req, res, next) => {
         try {
           // A held credential makes every later request uninteresting. This
           // listener sits on the host's whole request path, so the cheap check
           // comes before building an absolute URL.
           if (!entry.available && typeof req.url === 'string') {
-            entry.captureRequest(
+            // The request alone proves nothing: the token plugin has not run
+            // yet, and a forged `?token=` would otherwise poison every later
+            // deep link. The candidate is promoted only after the host answers
+            // it below 400, which means the exchange was accepted.
+            const candidate = entry.captureRequest(
               `${ctx.webServer.getOrigin()}${req.url}`,
               typeof req.method === 'string' ? req.method : undefined,
             )
+            if (candidate !== null) {
+              let finished = false
+              res.once('finish', () => {
+                finished = true
+                entry.confirm(candidate, res.statusCode)
+              })
+              res.once('close', () => {
+                if (!finished) entry.discard(candidate)
+              })
+            }
           }
         } catch {
           // The listener runs before the network reply; a malformed URL is

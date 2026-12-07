@@ -51,20 +51,31 @@ export function createActivateHandler(deps: ActivateRouteDeps): WebRouteLike['ha
       rejectRateLimited(res, decision, '/dnotify/activate')
       return
     }
+    // Single-use: reserve the token before the forwarder can cause a launch or
+    // a delivery, and return the reservation when nothing was reached.
+    const claimed = deps.token.consume(raw)
+    if (!claimed.ok) {
+      rejectToken(res, claimed, '/dnotify/activate')
+      return
+    }
+    const release = (): void => {
+      deps.token.release(claimed.claims.jti)
+    }
 
-    const outcome = await deps.activator.activate(verified.target, 'protocol')
+    const outcome = await deps.activator.activate(claimed.target, 'protocol')
     const record = (result: AckResult, pageId: string | null = null): void => {
       deps.recordClick?.({
         clickId: outcome.clickId,
         entry: 'protocol',
         result,
-        targetKind: verified.target.kind,
+        targetKind: claimed.target.kind,
         pageId,
         atMs: deps.now(),
       })
     }
     switch (outcome.kind) {
       case 'ignored':
+        release()
         record('no-window')
         sendJson(res, 200, { plan: 'ignored' })
         return
@@ -85,6 +96,7 @@ export function createActivateHandler(deps: ActivateRouteDeps): WebRouteLike['ha
         sendJson(res, 200, { plan: 'opened' })
         return
       case 'failed':
+        release()
         record(outcome.reason === 'not-ready' ? 'not-ready' : 'open-failed')
         if (outcome.reason === 'not-ready') {
           sendProblem(res, 'server-busy', '页面连接刚刚断开，请再点一次通知。', '/dnotify/activate')

@@ -8,8 +8,14 @@
  * `webserver/entry-url`. A plugin that activates after the web app has already
  * emitted that event cannot hear it, so the same credential is also captured
  * from the first root request that still carries `?token=` (the browser's
- * exchange of the printed URL for a cookie). Both paths keep the URL in memory
- * only and append the notification target as a fragment.
+ * exchange of the printed URL for a cookie).
+ *
+ * A request is not proof of authentication: anyone who can reach the listener
+ * can send `/?token=garbage` before the token plugin rejects it. That request
+ * is therefore only a candidate. It becomes the entry base after the response
+ * finishes with a status below 400, which is the host's own confirmation that
+ * the exchange succeeded. The `webserver/entry-url` event is authoritative and
+ * replaces a candidate or a promoted value.
  *
  * The entry URL is a full access credential: it is never written to a log,
  * the ledger, a notification, or the status body.
@@ -38,6 +44,8 @@ export function buildDeepLink(base: string, target: ClickTarget): string {
 export class EntryUrlCapture {
   private captured: string | undefined
   private source: 'event' | 'request' | undefined
+  /** Candidate seen on the wire whose response has not finished yet. */
+  private pending: string | undefined
   private readonly origin: () => string
 
   /** @param origin - current server origin; may throw before the listener binds. */
@@ -65,31 +73,52 @@ export class EntryUrlCapture {
       if (parsed.username !== '' || parsed.password !== '') continue
       this.captured = entry.url
       this.source = 'event'
+      this.pending = undefined
       return
     }
   }
 
   /**
-   * Keep the credential from the browser's root-token exchange.
+   * Remember a root-token exchange as a candidate.
    *
-   * This is the fallback for a plugin activated after the web app published
-   * its entry URL. Only a root GET carrying the process token qualifies;
-   * ordinary page traffic and non-root paths are ignored. The authoritative
-   * `webserver/entry-url` event may still replace this provisional value.
+   * Returns the candidate when it was accepted for confirmation, or `null`
+   * when the request is not a credential exchange or a value is already held.
+   * The caller must report the response outcome with {@link confirm} or
+   * {@link discard}; a candidate never becomes the entry base on its own.
    */
-  captureRequest(raw: string, method: string | undefined = 'GET'): void {
-    if (this.source !== undefined || method !== 'GET') return
+  captureRequest(raw: string, method: string | undefined = 'GET'): string | null {
+    if (this.source !== undefined || this.pending !== undefined || method !== 'GET') return null
     let url: URL
     try {
       url = new URL(raw)
     } catch {
-      return
+      return null
     }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return
-    if (url.pathname !== '/' || !url.searchParams.has('token')) return
-    if (url.username !== '' || url.password !== '') return
-    this.captured = url.toString()
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (url.pathname !== '/' || !url.searchParams.has('token')) return null
+    if (url.username !== '' || url.password !== '') return null
+    this.pending = url.toString()
+    return this.pending
+  }
+
+  /**
+   * Promote a candidate once the host answered it successfully.
+   *
+   * The host's token plugin rejects a forged exchange with 401; a redirect or
+   * a 200 means the credential was accepted and replaced with a cookie.
+   */
+  confirm(candidate: string, statusCode: number): void {
+    if (this.pending !== candidate) return
+    this.pending = undefined
+    if (statusCode < 200 || statusCode >= 400) return
+    if (this.source !== undefined) return
+    this.captured = candidate
     this.source = 'request'
+  }
+
+  /** Forget a candidate whose response ended without confirming it. */
+  discard(candidate: string): void {
+    if (this.pending === candidate) this.pending = undefined
   }
 
   /** Whether a credential-bearing entry is held. */
@@ -107,5 +136,6 @@ export class EntryUrlCapture {
   reset(): void {
     this.captured = undefined
     this.source = undefined
+    this.pending = undefined
   }
 }

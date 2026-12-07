@@ -53,40 +53,85 @@ describe('EntryUrlCapture', () => {
     )
   })
 
-  it('keeps the credential from the browser root-token exchange', () => {
+  it('keeps the credential after the host confirms the exchange', () => {
     const capture = new EntryUrlCapture(() => origin)
-    capture.captureRequest(`${origin}/?token=startup`)
+    const candidate = capture.captureRequest(`${origin}/?token=startup`)
+    expect(candidate).toBe(`${origin}/?token=startup`)
+    // A request alone is not proof of authentication.
+    expect(capture.available).toBe(false)
+    capture.confirm(candidate ?? '', 302)
     expect(capture.available).toBe(true)
     expect(capture.deepLink({ kind: 'session', sessionId: 's-1' })).toBe(
       `${origin}/?token=startup#${DEEP_LINK_KEY}=session%3As-1`,
     )
   })
 
+  it('does not trust a rejected root-token exchange', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    const candidate = capture.captureRequest(`${origin}/?token=garbage`)
+    capture.confirm(candidate ?? '', 401)
+    expect(capture.available).toBe(false)
+    expect(capture.deepLink({ kind: 'none' })).not.toContain('token=garbage')
+  })
+
+  it('promotes only 2xx and 3xx answers', () => {
+    for (const status of [199, 200, 204, 301, 304, 399]) {
+      const capture = new EntryUrlCapture(() => origin)
+      const candidate = capture.captureRequest(`${origin}/?token=${status}`)
+      capture.confirm(candidate ?? '', status)
+      expect(capture.available, `status ${status}`).toBe(status >= 200 && status < 400)
+    }
+    for (const status of [400, 401, 403, 500]) {
+      const capture = new EntryUrlCapture(() => origin)
+      const candidate = capture.captureRequest(`${origin}/?token=${status}`)
+      capture.confirm(candidate ?? '', status)
+      expect(capture.available, `status ${status}`).toBe(false)
+    }
+  })
+
+  it('ignores a confirmation for a different candidate', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.captureRequest(`${origin}/?token=first`)
+    capture.confirm(`${origin}/?token=second`, 200)
+    expect(capture.available).toBe(false)
+  })
+
+  it('forgets a candidate whose response closed without finishing', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    const candidate = capture.captureRequest(`${origin}/?token=aborted`)
+    capture.discard(candidate ?? '')
+    // The slot is free again: a later exchange may be considered.
+    expect(capture.captureRequest(`${origin}/?token=next`)).toBe(`${origin}/?token=next`)
+  })
+
   it('ignores non-root, tokenless, and foreign-scheme requests', () => {
     const capture = new EntryUrlCapture(() => origin)
-    capture.captureRequest(`${origin}/settings?token=x`)
-    capture.captureRequest(`${origin}/`)
-    capture.captureRequest('file:///tmp/x?token=x')
+    expect(capture.captureRequest(`${origin}/settings?token=x`)).toBeNull()
+    expect(capture.captureRequest(`${origin}/`)).toBeNull()
+    expect(capture.captureRequest('file:///tmp/x?token=x')).toBeNull()
     expect(capture.available).toBe(false)
   })
 
   it('does not overwrite an entry captured from the event', () => {
     const capture = new EntryUrlCapture(() => origin)
     capture.capture(`${origin}/`, [{ label: 'event', url: `${origin}/?token=event`, open: true }])
-    capture.captureRequest(`${origin}/?token=request`)
+    expect(capture.captureRequest(`${origin}/?token=request`)).toBeNull()
     expect(capture.deepLink({ kind: 'none' })).toContain('token=event')
   })
 
   it('lets the authoritative event replace a provisional request capture', () => {
     const capture = new EntryUrlCapture(() => origin)
-    capture.captureRequest(`${origin}/?token=request`)
+    const candidate = capture.captureRequest(`${origin}/?token=request`)
     capture.capture(`${origin}/`, [{ label: 'event', url: `${origin}/?token=event`, open: true }])
+    // A late confirmation of the superseded candidate must not win.
+    capture.confirm(candidate ?? '', 302)
+    expect(capture.available).toBe(true)
     expect(capture.deepLink({ kind: 'none' })).toContain('token=event')
   })
 
   it('accepts only a root GET as a provisional request capture', () => {
     const capture = new EntryUrlCapture(() => origin)
-    capture.captureRequest(`${origin}/?token=post`, 'POST')
+    expect(capture.captureRequest(`${origin}/?token=post`, 'POST')).toBeNull()
     expect(capture.available).toBe(false)
   })
   it('forgets the credential on reset', () => {

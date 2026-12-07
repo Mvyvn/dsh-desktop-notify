@@ -9,19 +9,32 @@
  * format, size, signature, audience, expiry, target — every failure names a
  * code the route turns into an RFC 9457 problem.
  *
+ * A verified token is also single-use: `consume()` reserves its `jti` before
+ * the click runs, so a repeated URL cannot activate twice. `release()` returns
+ * a reservation when the attempt produced no effect, which keeps "click again"
+ * working after a transient failure without reopening a completed click.
+ *
  * The key lives under `$DSH_HOME/state/dsh-desktop-notify/token.key`, created
- * once with mode 0600. A process that cannot persist it keeps an in-memory key
- * and reports degraded rather than refusing to load.
+ * once with mode 0600. Reading an existing key proves that it is a regular
+ * file, owned by this user, not multiply linked, and private; an unsafe file is
+ * replaced instead of trusted, because a key someone else can write makes every
+ * token forgeable. A process that cannot persist it keeps an in-memory key and
+ * reports degraded rather than refusing to load.
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { link, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, link, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { LIMITS } from '../shared/contract.ts'
 import { type ClickTarget, decodeTarget, encodeTarget, type TargetKind } from '../shared/target.ts'
 
 /** Failure codes a verifier can report. */
-export type TokenVerifyFailure = 'token-invalid' | 'token-expired' | 'target-invalid'
+export type TokenVerifyFailure =
+  | 'token-invalid'
+  | 'token-expired'
+  | 'target-invalid'
+  | 'token-reused'
 
 /** Payload carried by a token. */
 export interface TokenClaims {
@@ -54,7 +67,12 @@ export type TokenVerification = TokenVerified | TokenRejected
 export interface TokenService {
   readonly audience: string
   issue(target: ClickTarget, nowMs?: number): string
+  /** Stateless verification; never reserves the token. */
   verify(raw: string, nowMs?: number): TokenVerification
+  /** Verify and atomically reserve the `jti`; a second use fails as `token-reused`. */
+  consume(raw: string, nowMs?: number): TokenVerification
+  /** Return a reservation whose click had no effect. */
+  release(jti: string): void
 }
 
 /** Options for creating a token service from an already-loaded key. */
@@ -72,6 +90,10 @@ const SIGNATURE_BYTES = 32
 const JTI_BYTES = 8
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
 const TOKEN_PARTS = 3
+/** How many reserved tokens are remembered at once; older ones are evicted. */
+const MAX_RESERVED = 4096
+/** Reservations are pruned on use at most this often. */
+const PRUNE_INTERVAL_MS = 60_000
 
 /** Join the harness home and this plugin's state directory. */
 export function tokenKeyPath(home: string): string {
@@ -116,6 +138,48 @@ function decodePayload(encoded: string): TokenClaims | null {
 }
 
 /**
+ * Reservations of consumed `jti` values.
+ *
+ * The map is bounded and pruned: entries carry the token's own expiry, so a
+ * pruned reservation is one whose token can no longer verify anyway. A burst
+ * past the bound evicts the oldest reservation first; the oldest 24-hour token
+ * is also the least likely to be presented again.
+ */
+class ConsumedTokens {
+  private readonly entries = new Map<string, number>()
+  private nextPruneAt = 0
+
+  has(jti: string): boolean {
+    return this.entries.has(jti)
+  }
+
+  reserve(jti: string, expiresAtMs: number, nowMs: number): void {
+    if (nowMs >= this.nextPruneAt) this.prune(nowMs)
+    while (this.entries.size >= MAX_RESERVED) {
+      const oldest = this.entries.keys().next().value
+      if (oldest === undefined) break
+      this.entries.delete(oldest)
+    }
+    this.entries.set(jti, expiresAtMs)
+    this.nextPruneAt = nowMs + PRUNE_INTERVAL_MS
+  }
+
+  release(jti: string): void {
+    this.entries.delete(jti)
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  private prune(nowMs: number): void {
+    for (const [jti, expiresAtMs] of this.entries) {
+      if (expiresAtMs <= nowMs) this.entries.delete(jti)
+    }
+  }
+}
+
+/**
  * Build a token service.
  *
  * `audience` must be the current instance origin, for example
@@ -128,6 +192,43 @@ export function createTokenService(options: TokenServiceOptions): TokenService {
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS
   const now = options.now ?? Date.now
   const random = options.random ?? ((bytes: number) => randomBytes(bytes))
+  const consumed = new ConsumedTokens()
+
+  const verifyToken = (raw: string, nowMs: number): TokenVerification => {
+    if (typeof raw !== 'string' || raw.length > LIMITS.tokenBytes) {
+      return { ok: false, reason: 'token-invalid' }
+    }
+    const parts = raw.split('.')
+    if (parts.length !== TOKEN_PARTS || parts[0] !== VERSION) {
+      return { ok: false, reason: 'token-invalid' }
+    }
+    const [, body, signaturePart] = parts
+    if (body === undefined || signaturePart === undefined) {
+      return { ok: false, reason: 'token-invalid' }
+    }
+    let signature: Buffer
+    try {
+      signature = Buffer.from(signaturePart, 'base64url')
+    } catch {
+      return { ok: false, reason: 'token-invalid' }
+    }
+    if (signature.byteLength !== SIGNATURE_BYTES) return { ok: false, reason: 'token-invalid' }
+
+    const expected = sign(options.secret, `${VERSION}.${body}`)
+    if (!timingSafeEqual(signature, expected)) return { ok: false, reason: 'token-invalid' }
+
+    const claims = decodePayload(body)
+    if (claims === null) return { ok: false, reason: 'token-invalid' }
+    if (claims.aud !== options.audience)
+      return { ok: false, reason: 'token-invalid', jti: claims.jti }
+    if (claims.exp * 1000 <= nowMs) return { ok: false, reason: 'token-expired', jti: claims.jti }
+
+    const target = decodeTarget(claims.t)
+    if (target === null || target.kind !== claims.k) {
+      return { ok: false, reason: 'target-invalid', jti: claims.jti }
+    }
+    return { ok: true, claims, target }
+  }
 
   return {
     audience: options.audience,
@@ -147,39 +248,22 @@ export function createTokenService(options: TokenServiceOptions): TokenService {
     },
 
     verify(raw, nowMs = now()): TokenVerification {
-      if (typeof raw !== 'string' || raw.length > LIMITS.tokenBytes) {
-        return { ok: false, reason: 'token-invalid' }
-      }
-      const parts = raw.split('.')
-      if (parts.length !== TOKEN_PARTS || parts[0] !== VERSION) {
-        return { ok: false, reason: 'token-invalid' }
-      }
-      const [, body, signaturePart] = parts
-      if (body === undefined || signaturePart === undefined) {
-        return { ok: false, reason: 'token-invalid' }
-      }
-      let signature: Buffer
-      try {
-        signature = Buffer.from(signaturePart, 'base64url')
-      } catch {
-        return { ok: false, reason: 'token-invalid' }
-      }
-      if (signature.byteLength !== SIGNATURE_BYTES) return { ok: false, reason: 'token-invalid' }
+      return verifyToken(raw, nowMs)
+    },
 
-      const expected = sign(options.secret, `${VERSION}.${body}`)
-      if (!timingSafeEqual(signature, expected)) return { ok: false, reason: 'token-invalid' }
+    consume(raw, nowMs = now()): TokenVerification {
+      // Verification and reservation run in one synchronous step: two requests
+      // carrying the same token cannot both observe an unused `jti`.
+      const verified = verifyToken(raw, nowMs)
+      if (!verified.ok) return verified
+      const jti = verified.claims.jti
+      if (consumed.has(jti)) return { ok: false, reason: 'token-reused', jti }
+      consumed.reserve(jti, verified.claims.exp * 1000, nowMs)
+      return verified
+    },
 
-      const claims = decodePayload(body)
-      if (claims === null) return { ok: false, reason: 'token-invalid' }
-      if (claims.aud !== options.audience)
-        return { ok: false, reason: 'token-invalid', jti: claims.jti }
-      if (claims.exp * 1000 <= nowMs) return { ok: false, reason: 'token-expired', jti: claims.jti }
-
-      const target = decodeTarget(claims.t)
-      if (target === null || target.kind !== claims.k) {
-        return { ok: false, reason: 'target-invalid', jti: claims.jti }
-      }
-      return { ok: true, claims, target }
+    release(jti: string): void {
+      consumed.release(jti)
     },
   }
 }
@@ -207,12 +291,64 @@ function isExisting(error: unknown): boolean {
   return code === 'EEXIST' || code === 'EPERM'
 }
 
+/** `O_NOFOLLOW` is POSIX-only; Windows follows the link but `fstat` still runs. */
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
+
+/**
+ * Read the key through a descriptor and prove it is the file we created.
+ *
+ * The path is opened once with `O_NOFOLLOW`, then inspected with `fstat` on
+ * that descriptor: a symlink swapped in before the open fails, and a file
+ * swapped in afterwards cannot change the bytes already bound to the handle.
+ * Mode repair uses `fchmod` on the same descriptor, so it cannot touch another
+ * path either.
+ *
+ * `null` means "not a usable key"; the caller replaces it rather than reading
+ * from a file another user controls.
+ */
 async function readSecret(path: string): Promise<Buffer | null> {
+  let handle: Awaited<ReturnType<typeof open>>
   try {
-    const value = await readFile(path)
+    handle = await open(path, constants.O_RDONLY | NO_FOLLOW)
+  } catch {
+    return null
+  }
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) return null
+    // A second name for the key file means someone else can read or replace
+    // the same inode; refusing it rotates the key on the next start.
+    if (info.nlink > 1) return null
+    if (process.platform !== 'win32') {
+      const uid = process.getuid?.()
+      if (uid !== undefined && info.uid !== uid) return null
+      if ((info.mode & 0o077) !== 0) await handle.chmod(0o600)
+    }
+    if (info.size !== SECRET_BYTES) return null
+    const value = await handle.readFile()
     return value.byteLength === SECRET_BYTES ? value : null
   } catch {
     return null
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
+/** Create the state directory and make sure only this user can traverse it. */
+async function ensurePrivateDirectory(directory: string): Promise<boolean> {
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+  } catch {
+    return false
+  }
+  if (process.platform === 'win32') return true
+  try {
+    const info = await stat(directory)
+    if (!info.isDirectory()) return false
+    if ((info.mode & 0o077) !== 0) await chmod(directory, 0o700)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -240,8 +376,9 @@ async function replaceSecret(temporary: string, path: string): Promise<boolean> 
  * Creation writes a private temporary file and hard-links it into place, so
  * two concurrent starts agree on one key and a reader never observes a partial
  * write. Filesystems without hard links fall back to exclusive create. A
- * present-but-invalid file is replaced, because keeping it would make every
- * token from this instance unverifiable.
+ * present-but-unsafe or invalid file is replaced, because keeping it would
+ * either make every token from this instance unverifiable or let another
+ * writer forge them.
  */
 export async function loadOrCreateSecret(
   path: string,
@@ -250,9 +387,7 @@ export async function loadOrCreateSecret(
   const existing = await readSecret(path)
   if (existing !== null) return { secret: existing, degraded: false }
 
-  try {
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  } catch {
+  if (!(await ensurePrivateDirectory(dirname(path)))) {
     return { secret: Buffer.from(random(SECRET_BYTES)), degraded: true, reason: 'unwritable' }
   }
 

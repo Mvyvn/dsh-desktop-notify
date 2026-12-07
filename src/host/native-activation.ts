@@ -39,12 +39,17 @@ export function createNativeActivation(deps: NativeActivationDeps): (url: string
       deps.log.warn({ reason: 'token-missing' }, 'click.native-rejected')
       return
     }
-    const verified = deps.token.verify(token)
+    const verified = deps.token.consume(token)
     if (!verified.ok) {
       deps.log.warn({ reason: verified.reason }, 'click.native-rejected')
       return
     }
     const outcome = await deps.activator.activate(verified.target, 'protocol')
+    // A click that reached no window may be tried again; a click that did
+    // something is spent, so a replayed URL cannot act twice.
+    if (outcome.kind === 'ignored' || outcome.kind === 'failed') {
+      deps.token.release(verified.claims.jti)
+    }
     deps.log.info(
       {
         kind: outcome.kind,

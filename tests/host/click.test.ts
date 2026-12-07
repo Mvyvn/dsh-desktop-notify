@@ -30,11 +30,15 @@ const logger: LoggerLike = {
 }
 
 function tokenService() {
+  let issued = 0
   return createTokenService({
     secret: SECRET,
     audience: ORIGIN,
     now: () => NOW,
-    random: (bytes) => new Uint8Array(bytes).fill(1),
+    random: (bytes) => {
+      issued += 1
+      return new Uint8Array(bytes).fill(issued)
+    },
   })
 }
 
@@ -138,6 +142,51 @@ describe('createClickHandler', () => {
     expect(limited.statusCode).toBe(429)
     expect(limited.headers.get('retry-after')).toBe('60')
   })
+
+  it('rejects a second click of a notification that already navigated', async () => {
+    const test = clickSetup()
+    test.registry.attach(pageId)
+    test.registry.report(pageId, {
+      seq: 1,
+      focused: false,
+      visibility: 'visible',
+      sessionId: null,
+      path: '/',
+      runtime: 'web',
+    })
+    const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
+    const first = new FakeResponse()
+    await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), first.asResponse())
+    expect(first.statusCode).toBe(200)
+    const replay = new FakeResponse()
+    await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), replay.asResponse())
+    expect(replay.statusCode).toBe(409)
+    expect(replay.body).toContain('/token-reused')
+    expect(test.hub.sendNavigate).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the reservation when the page vanished, so a retry can work', async () => {
+    const test = clickSetup()
+    test.registry.attach(pageId)
+    test.registry.report(pageId, {
+      seq: 1,
+      focused: false,
+      visibility: 'visible',
+      sessionId: null,
+      path: '/',
+      runtime: 'web',
+    })
+    vi.mocked(test.hub.sendNavigate).mockReturnValue(false)
+    const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
+    const first = new FakeResponse()
+    await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), first.asResponse())
+    expect(first.statusCode).toBe(503)
+    // The token was not spent: the same URL is answered as "busy", not "reused".
+    const second = new FakeResponse()
+    await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), second.asResponse())
+    expect(second.statusCode).toBe(503)
+    expect(second.body).not.toContain('/token-reused')
+  })
 })
 
 function activateSetup(runtime: Runtime = 'web') {
@@ -227,5 +276,24 @@ describe('createActivateHandler', () => {
       invalid.asResponse(),
     )
     expect(invalid.statusCode).toBe(403)
+  })
+
+  it('rejects a forwarded URL that already opened its target', async () => {
+    const test = activateSetup()
+    const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
+    const first = new FakeResponse()
+    await test.handler(
+      fakeRequest({ url: `/dnotify/activate?t=${raw}`, method: 'POST' }),
+      first.asResponse(),
+    )
+    expect(first.statusCode).toBe(200)
+    const replay = new FakeResponse()
+    await test.handler(
+      fakeRequest({ url: `/dnotify/activate?t=${raw}`, method: 'POST' }),
+      replay.asResponse(),
+    )
+    expect(replay.statusCode).toBe(409)
+    expect(replay.body).toContain('/token-reused')
+    expect(test.launcher.open).toHaveBeenCalledTimes(1)
   })
 })
