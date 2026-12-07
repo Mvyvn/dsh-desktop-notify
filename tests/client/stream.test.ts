@@ -160,6 +160,28 @@ describe('createEventStream', () => {
     stream.dispose()
   })
 
+  it('reports a shutdown bye to the page', async () => {
+    const reasons: string[] = []
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(streamOf('event: bye\ndata: {"reason":"shutdown"}\n\n'), { status: 200 }),
+    )
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: new FakeDocument() as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      onDelivery: () => undefined,
+      onBye: (reason) => reasons.push(reason),
+      retryDelayMs: 60_000,
+    })
+    stream.start()
+    await vi.waitFor(() => {
+      expect(reasons).toEqual(['shutdown'])
+    })
+    stream.dispose()
+  })
+
   it('reconnects immediately when the browser comes back online', async () => {
     const document = new FakeDocument()
     const window = new FakeWindow()

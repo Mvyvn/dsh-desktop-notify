@@ -386,6 +386,15 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       startupReporter.dispose()
       hub.closeAll('shutdown')
       entry.reset()
+      // A normal shutdown is the only moment this process can remove its
+      // notifications from the OS history; the host allows five seconds for
+      // the whole disposal and the backend bounds its own call.
+      try {
+        const cleared = await backend?.clearHistory?.()
+        if (cleared === false) logger.debug({}, 'native.history-clear-failed')
+      } catch {
+        logger.debug({}, 'native.history-clear-failed')
+      }
       await backend?.dispose()
     },
   }

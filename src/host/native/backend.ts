@@ -57,5 +57,10 @@ export interface NotificationBackend {
   readonly kind: 'win32-toast' | 'linux-dbus'
   probe(): Promise<boolean>
   show(item: NotificationItem): Promise<BackendResult>
+  /**
+   * Remove this app's notifications from the OS history, when the platform
+   * exposes one. Absent means the platform has no such control.
+   */
+  clearHistory?(): Promise<boolean>
   dispose(): Promise<void>
 }

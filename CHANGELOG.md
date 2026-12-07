@@ -18,6 +18,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 - The notifier resolves an intent once; `notify()` and `enqueue()` no longer carry two copies of the lane decision and differ only in the native terminal step.
 - The startup reporter waits without polling: a page attach and a market report are events, and each deadline is one cancellable timer.
+- A normal shutdown clears this plugin's own notifications: Windows removes the app's toast history (`ToastNotificationManager.History.Clear`; skipped when this process showed none), and a page that receives the stream's `bye: shutdown` closes its page and service-worker notifications. A crashed host and Linux notification history stay outside the plugin's control.
 
 - Startup brief timing: the loader settle wait is 2 s (was 10 s) and one 2 s deadline covers both the market report and the first page. A report that arrives before the inventory settles is used immediately, a reconnect after load re-reads the market count, and a desktop host waits for the market like a browser host.
 - `⛔ DSH 会话终止` uses a fixed reason vocabulary: `错误（原因）`, `异常中断（原因）`, `异常中断（服务重启）`, `异常中断（分叉时回合未结束）`, `未知错误（原因类型）`; token limits, blocking and aborts keep their own text.

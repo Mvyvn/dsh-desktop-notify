@@ -124,6 +124,17 @@ export function parseNavigate(value: unknown): NavigateCommand | null {
   }
 }
 
+/** Why the host ended the stream; anything unreadable is a replacement. */
+function byeReason(data: string): 'replaced' | 'shutdown' {
+  try {
+    const parsed: unknown = JSON.parse(data)
+    if (isRecord(parsed) && parsed.reason === 'shutdown') return 'shutdown'
+  } catch {
+    // A malformed bye is not a shutdown.
+  }
+  return 'replaced'
+}
+
 /** Options for one page's stream. */
 export interface EventStreamOptions {
   readonly pageId: string
@@ -134,6 +145,8 @@ export interface EventStreamOptions {
   readonly onDelivery: (delivery: Delivery) => void
   readonly onNavigate?: (command: NavigateCommand) => void
   readonly onHello?: (hello: HelloData) => void
+  /** A `bye` frame: `shutdown` means the host unloaded the plugin. */
+  readonly onBye?: (reason: 'replaced' | 'shutdown') => void
   readonly onState?: (state: 'open' | 'closed') => void
   readonly retryDelayMs?: number
 }
@@ -187,6 +200,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
     if (message.event === 'bye') {
       stopped = true
       clearRetry()
+      options.onBye?.(byeReason(message.data))
       return
     }
     if (message.event !== 'deliver' && message.event !== 'navigate') return

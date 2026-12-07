@@ -237,6 +237,13 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       helloCount += 1
       if (helloCount > 1) void reportStartup()
     },
+    onBye: (reason) => {
+      if (reason !== 'shutdown') return
+      // The host is unloading the plugin: dismiss what this page still shows
+      // and what the worker posted, so nothing stale survives the restart.
+      pageNotifier.closeAll()
+      void closeServiceWorkerNotifications()
+    },
     onDelivery: (delivery: Delivery) => {
       void presentDelivery(runtime, delivery, pageNotifier)
     },
@@ -294,6 +301,18 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     },
     'dsh-desktop-notify: browser half',
   )
+}
+
+/** Close the worker's notifications; the browser owns what it keeps afterwards. */
+async function closeServiceWorkerNotifications(): Promise<void> {
+  if (!('serviceWorker' in navigator)) return
+  try {
+    const registration = await navigator.serviceWorker.getRegistration('/')
+    const notifications = registration === undefined ? [] : await registration.getNotifications()
+    for (const notification of notifications) notification.close()
+  } catch {
+    // A missing registration or permission only leaves the history as it was.
+  }
 }
 
 async function presentDelivery(

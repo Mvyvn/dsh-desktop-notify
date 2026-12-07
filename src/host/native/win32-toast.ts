@@ -37,6 +37,14 @@ const APP_DISPLAY_NAME = 'DeepSeek Harness'
 /** The system toast sound; the OS owns the actual wave file. */
 const DEFAULT_SOUND = 'ms-winsoundevent:Notification.Default'
 
+/**
+ * Upper bound for clearing the app's toast history at shutdown.
+ *
+ * The host allows five seconds for the whole disposal and the helper normally
+ * answers in under one.
+ */
+const CLEAR_TIMEOUT_MS = 3_000
+
 /** Protocol the toast launch uses; the handler is a fixed PowerShell command. */
 const CLICK_SCHEME = 'dsh-notify'
 
@@ -79,7 +87,8 @@ const CLICK_SCRIPT_URL = new URL('../../../assets/notify-click.ps1', import.meta
 const TOAST_HELPER_SCRIPT = `param(
   [string]$Aumid = 'DSH',
   [string]$Tag = '',
-  [switch]$Probe
+  [switch]$Probe,
+  [switch]$Clear
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -87,6 +96,11 @@ try {
   [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
   [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::GetDefault().CreateToastNotifier($Aumid)
+  if ($Clear) {
+    [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($Aumid)
+    [Console]::Out.WriteLine('cleared')
+    exit 0
+  }
   if ($Probe) {
     [Console]::Out.WriteLine('probe-ok')
     exit 0
@@ -420,6 +434,8 @@ class Win32ToastBackend implements NotificationBackend {
   private registered = false
   private registration: Promise<boolean> | undefined
   private probeSucceeded = false
+  /** Whether this process put at least one toast into the history. */
+  private shownAny = false
   private helper: Promise<string> | undefined
   private tempDirectory: string | undefined
   /** The icon asset does not change, so its `file:` URI is resolved once. */
@@ -490,8 +506,32 @@ class Win32ToastBackend implements NotificationBackend {
       stdin: xml,
       timeoutMs: PROCESS_TIMEOUT_MS,
     })
-    if (outcome.kind === 'ok') return { ok: true }
+    if (outcome.kind === 'ok') {
+      this.shownAny = true
+      return { ok: true }
+    }
     return { ok: false, reason: `toast-${outcome.kind}` }
+  }
+
+  /**
+   * Remove this app's toasts from the notification center.
+   *
+   * The host calls it on a normal shutdown; an abnormal termination leaves the
+   * OS history untouched because this process no longer runs.
+   */
+  async clearHistory(): Promise<boolean> {
+    if (this.disposed || this.platform !== 'win32') return false
+    // No toast of this process reached the history, so there is nothing to
+    // remove and no reason to start a helper.
+    if (!this.shownAny) return true
+    const helper = await this.prepareHelper()
+    if (helper === null) return false
+    const outcome = await this.runProcess({
+      file: this.powershellPath,
+      args: [...POWERSHELL_FLAGS, '-File', helper, '-Clear', '-Aumid', APP_ID],
+      timeoutMs: CLEAR_TIMEOUT_MS,
+    })
+    return outcome.kind === 'ok'
   }
 
   dispose(): Promise<void> {

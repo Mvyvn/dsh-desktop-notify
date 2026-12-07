@@ -419,6 +419,20 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
+  it('clears the toast history only after a toast of this process', async () => {
+    const os = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.clearHistory?.()).resolves.toBe(true)
+    expect(toastRequests(os.requests)).toHaveLength(0)
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    await expect(backend.clearHistory?.()).resolves.toBe(true)
+    const clear = toastRequests(os.requests).find((request) => request.args.includes('-Clear'))
+    expect(clear).toBeDefined()
+    expect(clear?.args).toContain('-Aumid')
+    expect(clear?.stdin).toBeUndefined()
+    await backend.dispose()
+  })
+
   it('passes the same tag twice so the platform can replace one toast', async () => {
     const os = createFakeOs()
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
