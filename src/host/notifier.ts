@@ -16,7 +16,7 @@
  * resolution: only the native terminal step and the returned flags differ.
  */
 
-import { decideLane } from '../domain/lane.ts'
+import { decideLane, type NativeReason } from '../domain/lane.ts'
 import type { NotificationIntent } from '../domain/notification.ts'
 import type { Delivery, Runtime } from '../shared/contract.ts'
 import { type DeliveryId, makeDeliveryId } from '../shared/ids.ts'
@@ -102,6 +102,7 @@ type Resolution =
       readonly intent: NotificationIntent
       readonly item: NotificationItem
       readonly backend: NotificationBackend
+      readonly laneReason: NativeReason
     }
 
 function sessionIdOf(target: ClickTarget): string | null {
@@ -181,22 +182,28 @@ async function showNative(
   intent: NotificationIntent,
   item: NotificationItem,
   backend: NotificationBackend,
+  laneReason: NativeReason,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
   if (!(await deps.native.ensureAvailable())) {
     deps.metrics.increment('dropped')
-    deps.log.warn({ reason: 'unavailable' }, 'delivery.native-disabled')
+    deps.log.warn({ reason: 'unavailable', lane: laneReason }, 'delivery.native-disabled')
     return { ok: false, reason: 'unavailable' }
   }
   const result = await backend.show(item)
   if (!result.ok) {
     deps.metrics.increment('dropped')
-    deps.log.warn({ deliveryId: item.deliveryId, reason: result.reason }, 'delivery.native-failed')
+    deps.log.warn(
+      { deliveryId: item.deliveryId, reason: result.reason, lane: laneReason },
+      'delivery.native-failed',
+    )
     return { ok: false, reason: result.reason }
   }
   deps.metrics.increment('deliveries')
   deps.metrics.increment('native')
+  // `lane` answers the question a browser notification would have raised:
+  // why this event took the native channel at all.
   deps.log.info(
-    { deliveryId: item.deliveryId, backend: backend.kind, kind: intent.kind },
+    { deliveryId: item.deliveryId, backend: backend.kind, kind: intent.kind, lane: laneReason },
     'delivery.native',
   )
   return { ok: true }
@@ -284,7 +291,7 @@ function resolve(
     return { kind: 'done', outcome: sendBrowser(deps, intent, prepared, lane.pageId) }
   }
 
-  deps.log.debug({ lane: 'native', kind: intent.kind }, 'lane.decided')
+  deps.log.debug({ lane: 'native', reason: lane.reason, kind: intent.kind }, 'lane.decided')
   if (!deps.config.native) {
     deps.metrics.increment('dropped')
     deps.log.warn({ reason: 'native-disabled' }, 'delivery.native-disabled')
@@ -318,7 +325,7 @@ function resolve(
   }
 
   const item = nativeItem(intent, prepared, activationUrl, deps.iconPath)
-  return { kind: 'native', intent, item, backend }
+  return { kind: 'native', intent, item, backend, laneReason: lane.reason }
 }
 
 /** Build the notifier. */
@@ -327,7 +334,13 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     async notify(intent, options) {
       const resolved = resolve(deps, intent, options)
       if (resolved.kind === 'done') return resolved.outcome
-      const shown = await showNative(deps, resolved.intent, resolved.item, resolved.backend)
+      const shown = await showNative(
+        deps,
+        resolved.intent,
+        resolved.item,
+        resolved.backend,
+        resolved.laneReason,
+      )
       return shown.ok
         ? { lane: 'native', delivered: true }
         : { lane: 'native', delivered: false, reason: shown.reason }
@@ -338,18 +351,22 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       if (resolved.kind === 'done') {
         return { ...resolved.outcome, queued: resolved.outcome.delivered }
       }
-      void showNative(deps, resolved.intent, resolved.item, resolved.backend).catch(
-        (error: unknown) => {
-          deps.metrics.increment('dropped')
-          deps.log.warn(
-            {
-              deliveryId: resolved.item.deliveryId,
-              error: error instanceof Error ? error.name : 'unknown',
-            },
-            'delivery.native-failed',
-          )
-        },
-      )
+      void showNative(
+        deps,
+        resolved.intent,
+        resolved.item,
+        resolved.backend,
+        resolved.laneReason,
+      ).catch((error: unknown) => {
+        deps.metrics.increment('dropped')
+        deps.log.warn(
+          {
+            deliveryId: resolved.item.deliveryId,
+            error: error instanceof Error ? error.name : 'unknown',
+          },
+          'delivery.native-failed',
+        )
+      })
       return { lane: 'native', delivered: false, queued: true }
     },
   }

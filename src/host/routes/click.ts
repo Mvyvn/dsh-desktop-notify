@@ -4,10 +4,12 @@
 /**
  * `GET /dnotify/click`: the HTTP fallback for an OS notification click.
  *
- * With an attached page the click is delivered as a navigate command and this
- * response is a static explanation page — never a redirect, because a second
- * tab is exactly the failure this entrance exists to avoid. Without a page the
- * click redirects once to the authenticated deep link.
+ * The OS opens this URL in a browser tab, so the tab exists before this handler
+ * runs and no script can close it. With an attached page the click is also
+ * delivered as a navigate command — the existing tab switches without losing
+ * its state — and this tab is then redirected to the authenticated deep link,
+ * so it lands in DSH instead of parking on a dead end. Without an attached page
+ * the same redirect is the only navigation.
  */
 
 import type { ServerResponse } from 'node:http'
@@ -38,12 +40,6 @@ export interface ClickRouteDeps {
   readonly recordClick?: (row: ClickRecord) => void
 }
 
-const EXPLANATION = `<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><title>DSH 通知</title></head>
-<body><p>已在现有的 DSH 窗口中打开目标；本页可以关闭。</p></body>
-</html>`
-
 function redirect(res: ServerResponse, location: string): void {
   res.statusCode = 302
   res.setHeader('location', location)
@@ -51,19 +47,6 @@ function redirect(res: ServerResponse, location: string): void {
   res.setHeader('x-content-type-options', 'nosniff')
   res.setHeader('referrer-policy', 'no-referrer')
   res.end()
-}
-
-function explanation(res: ServerResponse): void {
-  res.statusCode = 200
-  res.setHeader('content-type', 'text/html; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.setHeader('x-content-type-options', 'nosniff')
-  res.setHeader('referrer-policy', 'no-referrer')
-  res.setHeader(
-    'content-security-policy',
-    "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  )
-  res.end(EXPLANATION)
 }
 
 /** Build the click fallback handler. */
@@ -173,13 +156,15 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
           atMs: deps.now(),
         })
         if (!delivered) {
+          // The page vanished between the plan and the write. The tab this
+          // click already opened can still reach the target, so the
+          // reservation goes back and the redirect does the navigation.
           release()
           record('not-ready', plan.pageId)
-          sendProblem(res, 'server-busy', '页面连接刚刚断开，请再点一次通知。', '/dnotify/click')
-          return
+        } else {
+          record('navigated', plan.pageId)
         }
-        record('navigated', plan.pageId)
-        explanation(res)
+        redirect(res, link)
       }
     }
   }

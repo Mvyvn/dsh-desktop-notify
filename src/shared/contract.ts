@@ -196,6 +196,14 @@ export interface PageReport {
   readonly permission?: PagePermission
   /** False when a Firefox page still needs the compatibility preference. */
   readonly browserReady?: boolean
+  /**
+   * True for a liveness beat rather than a user event.
+   *
+   * Both kinds refresh the page's presence, so a quiet tab keeps receiving
+   * deliveries. Only a user event counts as attention, so the silence policy
+   * still treats a page nobody touched as unattended.
+   */
+  readonly beat?: boolean
 }
 
 /** Body of a successful page report; 200 even when the update is refused as stale. */
@@ -354,6 +362,7 @@ export const LIMITS = {
   pagesMax: 64,
   pageIdleMs: 10 * 60 * 1000,
   pageFreshMs: 2 * 60 * 1000,
+  presenceBeatMs: 60 * 1000,
   ssePingMs: 25 * 1000,
   sseQueueDepth: 16,
 } as const

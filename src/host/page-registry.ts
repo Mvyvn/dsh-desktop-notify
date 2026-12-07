@@ -9,6 +9,9 @@
  * with an old sequence number is refused, a full table evicts an unattached
  * page before it refuses a live one, and pruning never removes a page that
  * still holds a stream.
+ *
+ * Presence and attention are two facts: every report proves the page is alive,
+ * while only a user-driven report proves someone is looking at it.
  */
 
 import { ageMs, type DeliveryPage, pickDeliveryPage } from '../domain/page-selection.ts'
@@ -33,6 +36,8 @@ export interface PageState {
   readonly permission: PagePermission
   readonly browserReady: boolean
   readonly lastSeenMs: number
+  /** Last user-driven report; a liveness beat does not move it. */
+  readonly attentionMs: number
   readonly streams: number
 }
 
@@ -47,6 +52,7 @@ interface MutablePage {
   permission: PagePermission
   browserReady: boolean
   lastSeenMs: number
+  attentionMs: number
   streams: number
 }
 
@@ -101,6 +107,7 @@ export class PageRegistry {
         permission: update.permission ?? 'granted',
         browserReady: update.browserReady ?? true,
         lastSeenMs: timestamp,
+        attentionMs: timestamp,
         streams: 0,
       })
       return { accepted: true, inconsistent }
@@ -117,6 +124,8 @@ export class PageRegistry {
     existing.permission = update.permission ?? 'granted'
     existing.browserReady = update.browserReady ?? true
     existing.lastSeenMs = timestamp
+    // A beat proves the page is alive, not that someone is looking at it.
+    if (update.beat !== true) existing.attentionMs = timestamp
     return { accepted: true, inconsistent }
   }
 
@@ -140,6 +149,7 @@ export class PageRegistry {
       permission: 'unsupported',
       browserReady: false,
       lastSeenMs: timestamp,
+      attentionMs: timestamp,
       streams: 1,
     })
     return true
@@ -172,6 +182,7 @@ export class PageRegistry {
       focused: page.focused,
       sessionId: page.sessionId,
       lastSeenMs: page.lastSeenMs,
+      attentionMs: page.attentionMs,
       streams: page.streams,
       permission: page.permission,
       browserReady: page.browserReady,

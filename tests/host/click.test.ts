@@ -76,7 +76,7 @@ describe('createClickHandler', () => {
     ])
   })
 
-  it('returns the explanation page and delivers without a redirect when a page exists', async () => {
+  it('delivers and sends the system tab into DSH when a page exists', async () => {
     const test = clickSetup()
     test.registry.attach(pageId)
     test.registry.report(pageId, {
@@ -90,9 +90,10 @@ describe('createClickHandler', () => {
     const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
     const response = new FakeResponse()
     await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), response.asResponse())
-    expect(response.statusCode).toBe(200)
-    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
-    expect(response.headers.has('location')).toBe(false)
+    // The OS already opened this tab; a static explanation would park the user
+    // there. The existing page switches over SSE and the tab lands in DSH.
+    expect(response.statusCode).toBe(302)
+    expect(response.headers.get('location')).toBe(`${ORIGIN}/#dsh-notify=session%3Asession-a`)
     expect(test.hub.sendNavigate).toHaveBeenCalledTimes(1)
     expect(test.clicks).toMatchObject([
       { entry: 'http', result: 'navigated', targetKind: 'session', pageId: pageId },
@@ -157,7 +158,7 @@ describe('createClickHandler', () => {
     const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
     const first = new FakeResponse()
     await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), first.asResponse())
-    expect(first.statusCode).toBe(200)
+    expect(first.statusCode).toBe(302)
     const replay = new FakeResponse()
     await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), replay.asResponse())
     expect(replay.statusCode).toBe(409)
@@ -165,7 +166,7 @@ describe('createClickHandler', () => {
     expect(test.hub.sendNavigate).toHaveBeenCalledTimes(1)
   })
 
-  it('returns the reservation when the page vanished, so a retry can work', async () => {
+  it('still sends the tab to the target when the page vanished mid-click', async () => {
     const test = clickSetup()
     test.registry.attach(pageId)
     test.registry.report(pageId, {
@@ -180,11 +181,14 @@ describe('createClickHandler', () => {
     const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
     const first = new FakeResponse()
     await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), first.asResponse())
-    expect(first.statusCode).toBe(503)
-    // The token was not spent: the same URL is answered as "busy", not "reused".
+    // The tab is a working entrance even when the SSE write failed.
+    expect(first.statusCode).toBe(302)
+    expect(first.headers.get('location')).toBe(`${ORIGIN}/#dsh-notify=session%3Asession-a`)
+    expect(test.clicks).toMatchObject([{ entry: 'http', result: 'not-ready', pageId: pageId }])
+    // The token was not spent: the same URL is answered again, not "reused".
     const second = new FakeResponse()
     await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), second.asResponse())
-    expect(second.statusCode).toBe(503)
+    expect(second.statusCode).toBe(302)
     expect(second.body).not.toContain('/token-reused')
   })
 })

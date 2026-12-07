@@ -16,6 +16,7 @@ import {
   CLIENT_HEADER,
   CLIENT_HEADER_VALUE,
   type Delivery,
+  LIMITS,
   type PageReport,
   type Runtime,
 } from '../shared/contract.ts'
@@ -123,6 +124,9 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     location,
     getSessionId: () => tracker.current(),
     getBrowserReady: () => browserReady,
+    // The web host only delivers to a page whose presence is inside the idle
+    // window; the desktop lane is decided by the attached stream instead.
+    beatAfterMs: runtime === 'web' ? LIMITS.presenceBeatMs : 0,
     send: sendReport,
   })
   reportNow = () => {
@@ -212,6 +216,12 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       // market count.
       helloCount += 1
       if (helloCount > 1) void reportStartup()
+    },
+    onPing: () => {
+      // The host's keepalive is the only clock this page needs: it answers
+      // with a presence beat at most once per interval while the stream is
+      // readable, and a frozen page answers nothing at all.
+      presence.pulse()
     },
     onBye: (reason) => {
       if (reason !== 'shutdown') return

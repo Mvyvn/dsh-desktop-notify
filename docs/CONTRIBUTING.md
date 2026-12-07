@@ -74,13 +74,13 @@ npm run verify
 - `setInterval`，包括 `node:timers`、`globalThis.setInterval` 与 polyfill。
 - 递归 `setTimeout` 用于周期性检查状态。
 - 定时轮询文件、进程、窗口、会话、权限、版本或通知队列。
-- 用心跳请求证明页面在线；连接断开由传输层事件报告。
+- 为页面 presence 单独开定时器或独立周期请求；唯一允许的在线证明是由传输层 keepalive 驱动的心跳，它只说明页面还活着，不说明用户在看。
 - 为了“兜底”保留第二条定时检查路径。
 
 允许：
 
 - 单次 `setTimeout`/`AbortSignal.timeout`：防抖、合并窗口、请求超时、退避重试的单个延迟。必须可取消、有上限，并在 dispose 时清除。
-- SSE 的 `: ping` 注释保活：只用于穿过中间层空闲超时，页面不解析、不回报。
+- SSE 的 `: ping` 注释保活：穿过中间层空闲超时；页面收到注释时按“距上次上报是否超过 `presenceBeatMs`”决定是否回一次 `beat` 上报，因此空闲页面也只有一个已有连接上的低频写，没有新定时器。
 - 操作系统或浏览器提供的事件回调：`focus`、`blur`、`visibilitychange`、`pagehide`、`notificationclick`、D-Bus `ActionInvoked`、SSE `close`。
 - `EventSource` 自带重连；重连触发只来自 `online`、`visibilitychange`、连接错误，不来自定时器。
 
@@ -93,7 +93,7 @@ npm run verify
 检查：
 
 - `grep -R "setInterval" src` 必须为空。
-- 测试对定时器做假时钟断言，确保 dispose 后没有残留回调。
+- 测试用注入时钟代替假定时器，断言 dispose 后没有残留回调。
 
 ## 类型与输入边界
 

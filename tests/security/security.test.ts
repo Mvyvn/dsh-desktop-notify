@@ -47,7 +47,7 @@ function setup() {
 }
 
 describe('click fallback page', () => {
-  it('never echoes the capability token or a target URL into the HTML', async () => {
+  it('never echoes the capability token into the redirect', async () => {
     const test = setup()
     const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
     const response = new FakeResponse()
@@ -55,12 +55,15 @@ describe('click fallback page', () => {
       fakeRequest({ url: `/dnotify/click?t=${encodeURIComponent(raw)}` }),
       response.asResponse(),
     )
-    expect(response.statusCode).toBe(200)
-    expect(response.body).not.toContain('ddn1.')
+    // The OS-opened tab is sent into DSH; the capability token that authorized
+    // this click never reaches the Location or any body.
+    expect(response.statusCode).toBe(302)
+    const location = response.headers.get('location') ?? ''
+    expect(location).toBe(`${ORIGIN}/#dsh-notify=session%3Asession-a`)
+    expect(location).not.toContain('ddn1.')
+    expect(location).not.toContain(raw)
     expect(response.body).not.toContain(raw)
-    expect(response.body).not.toContain('session-a')
     expect(response.body).not.toContain('<script')
-    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
     expect(response.headers.get('referrer-policy')).toBe('no-referrer')
     expect(response.headers.get('cache-control')).toBe('no-store')

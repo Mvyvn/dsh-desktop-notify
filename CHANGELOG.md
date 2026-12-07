@@ -6,6 +6,17 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+### Changed
+
+- A page that has been idle for longer than the delivery window no longer loses the browser channel: the host writes a keepalive comment on the SSE stream (every 25 s) and the page answers with a presence beat at most once a minute, so presence stays inside `pageIdleMs` without a timer of its own. The beat only refreshes liveness; silence is still decided by the last user event (`attentionMs`), which a beat never moves.
+
+### Fixed
+
+- An idle page fell back to the native channel after ten minutes without a DOM event: presence aged out of the delivery window and every notification switched to Windows Toast / Linux D-Bus while the tab was still open and looked healthy. `tests/client/idle-lane.test.ts` drives the real chain at the host's keepalive cadence.
+- A native Toast click that found an attached page parked the OS-opened browser tab on a static explanation page. The tab is now redirected to the authenticated deep link after the SSE `navigate`, so the click lands in DSH instead of a dead end; the token never appears in the redirect.
+- The native delivery log now carries the lane reason (`no-page`, `page-idle`, `permission`, `browser-ready`, `browser-disabled`, `desktop-no-page`), so a silent channel switch is diagnosable without debug logging.
+- `POST /dnotify/pages/report` accepts the optional `beat` flag; a report without it still counts as attention, so an older page bundle keeps its silence behaviour.
+
 ## [3.0.0-rc.3] - 2026-12-08
 
 ### Changed

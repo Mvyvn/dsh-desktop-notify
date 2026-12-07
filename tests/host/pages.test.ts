@@ -128,6 +128,27 @@ describe('PageRegistry', () => {
     expect(registry.snapshot().map((page) => page.pageId)).toEqual([pageA, pageB])
   })
 
+  it('refreshes presence on a beat without claiming attention', () => {
+    const times = clock()
+    const registry = new PageRegistry({ now: times.now })
+    registry.attach(pageA)
+    registry.report(pageA, report(1))
+    times.advance(5 * 60 * 1000)
+    registry.report(pageA, report(2, { beat: true }))
+    // Presence moved, attention did not: the page is alive but unattended.
+    expect(registry.get(pageA)?.lastSeenMs).toBe(times.now())
+    expect(registry.get(pageA)?.attentionMs).toBe(BASE)
+    expect(registry.deliveryPages()[0]?.attentionMs).toBe(BASE)
+  })
+
+  it('treats a first-report beat as both presence and attention', () => {
+    const times = clock()
+    const registry = new PageRegistry({ now: times.now })
+    registry.report(pageA, report(1, { beat: true }))
+    expect(registry.get(pageA)?.lastSeenMs).toBe(BASE)
+    expect(registry.get(pageA)?.attentionMs).toBe(BASE)
+  })
+
   it('parses only ids in the fixed shape', () => {
     expect(parsePageId(pageA)).toBe(pageA)
     expect(parsePageId('p_short')).toBeNull()

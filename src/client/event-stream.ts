@@ -19,8 +19,18 @@ export interface SseMessage {
   readonly data: string
 }
 
-/** Incremental SSE parser; `push` accepts arbitrary transport chunks. */
-export function createSseParser(onMessage: (message: SseMessage) => void): {
+/**
+ * Incremental SSE parser; `push` accepts arbitrary transport chunks.
+ *
+ * A block that carries only comments is a keepalive tick and is reported
+ * through `onPing`; the host writes one every few seconds while the stream is
+ * readable, which is what lets the page answer with a presence beat without a
+ * timer of its own.
+ */
+export function createSseParser(
+  onMessage: (message: SseMessage) => void,
+  onPing?: () => void,
+): {
   push(chunk: string): void
 } {
   let buffer = ''
@@ -31,25 +41,33 @@ export function createSseParser(onMessage: (message: SseMessage) => void): {
       while (boundary >= 0) {
         const block = buffer.slice(0, boundary)
         buffer = buffer.slice(boundary + 2)
-        emit(block, onMessage)
+        emit(block, onMessage, onPing)
         boundary = buffer.indexOf('\n\n')
       }
     },
   }
 }
 
-function emit(block: string, onMessage: (message: SseMessage) => void): void {
+function emit(block: string, onMessage: (message: SseMessage) => void, onPing?: () => void): void {
   let event = 'message'
   const data: string[] = []
+  let comment = false
   for (const line of block.split('\n')) {
-    if (line.length === 0 || line.startsWith(':')) continue
+    if (line.length === 0) continue
+    if (line.startsWith(':')) {
+      comment = true
+      continue
+    }
     const colon = line.indexOf(':')
     const field = colon < 0 ? line : line.slice(0, colon)
     const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
     if (field === 'event') event = value
     else if (field === 'data') data.push(value)
   }
-  if (data.length === 0) return
+  if (data.length === 0) {
+    if (comment) onPing?.()
+    return
+  }
   onMessage({ event, data: data.join('\n') })
 }
 
@@ -148,6 +166,8 @@ export interface EventStreamOptions {
   /** A `bye` frame: `shutdown` means the host unloaded the plugin. */
   readonly onBye?: (reason: 'replaced' | 'shutdown') => void
   readonly onState?: (state: 'open' | 'closed') => void
+  /** A keepalive comment arrived; the page answers with a presence beat. */
+  readonly onPing?: () => void
   readonly retryDelayMs?: number
 }
 
@@ -246,7 +266,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
       options.onState?.('open')
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
-      const parser = createSseParser(handle)
+      const parser = createSseParser(handle, options.onPing)
       while (!disposed && !stopped) {
         const { done, value } = await reader.read()
         if (done) break

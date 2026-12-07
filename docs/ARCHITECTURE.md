@@ -54,7 +54,7 @@ shared <- client
 
 权限本身由一个监听弹窗处理：页面加载时若权限不是 `granted` 就显示“开启桌面通知”，`navigator.permissions` 的 `PermissionStatus.onchange` 保持同步；点“设置”调用 `Notification.requestPermission()`，授权后关闭；`denied` 时只提示站点权限，因为脚本不能再次弹授权框。弹窗在 `ctx.effect` 中注册并在卸载时移除 DOM 与监听器。
 
-Web 端的 Windows 原生 Toast 点击会打开一个浏览器标签：没有页面时它就是目标深链的落点；有页面时宿主先投递 SSE，落地页作为可关闭的说明页保留。浏览器不允许脚本关闭由系统打开的标签，这是 `/click` 落地页方案的已知代价。桌面端不生成这种 HTTP launch。
+Web 端的 Windows 原生 Toast 点击会打开一个浏览器标签：没有页面时它就是目标深链的落点；有页面时宿主先投递 SSE，再把这个标签也送到同一个深链。浏览器不允许脚本关闭由系统打开的标签，所以这个标签只能成为一次正常导航，不能原地关闭。桌面端不生成这种 HTTP launch。
 
 Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.windows.notificationserver.enabled=false` 时点击回到页面，窗口可恢复但 Windows 不授予浏览器前台权；`true` 时点击由 Notification Server 接管，页面与 Service Worker 收不到事件，连恢复都不会发生。因此产品固定要求 `false`，接受“恢复但不置顶”，不引入宿主前台 helper，也不伪造前台权。
 
@@ -74,7 +74,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 - `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众、过期时间与随机 `jti`。令牌一次性：激活前占用 `jti`，第二次请求返回 409 `token-reused`；没有产生效果的尝试（页面刚断开、打开失败）归还预留，允许重试。
 - `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。`set` 写入 `false`，`revert` 写回 `true`。该行只在 Firefox on Windows 显示，且只对与宿主同机的请求可写：非回环来源或带 `X-Forwarded-For` 的请求按远程处理，不写宿主文件、不重启宿主 Firefox。profile 目录先解析真实路径，再与解析后的 Firefox 根比较；指向根外的 junction 或符号链接不成为写入目标。Windows 上枚举全部可见的 Firefox 顶层窗口，只保留“进程名为 firefox、可执行文件是绝对路径下仍存在的 firefox.exe”的窗口，逐个投递 `WM_CLOSE`；等待这些窗口所属进程退出后用同一份 exe 与 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；任一窗口拒绝关闭或进程仍在时报告失败，不强杀。其它平台不扫描 profile。`user.js` 不存在时创建，profile 目录不存在时不猜路径；超过读取上限、符号链接或不可读时拒绝写入，符号链接的目标仍会被读取用于显示当前值。
 - `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。页面是唯一的触发器，因此页面一加载就发起检查；页面侧的两次尝试共享 7 秒预算，重试一次以覆盖市场路由晚挂载。清单结算后先等第一个页面（浏览器通道需要页面显示简报，可升级数也需要页面读取，因此最多 2 秒），页面出现后再等这次检查（从页面连上起最多 8 秒），检查失败时页面回报 null 让简报立即发出；没有页面时 2 秒后直接发出。等待由页面连接事件与市场回报驱动，截止时间各用一个可取消的单次定时器，不轮询。页面在清单结算前就上报时，清单就绪后立即发送。页面加载时的上报与首个 SSE hello 共用一次请求，只有加载之后的重新连接才会再读一次市场。
-- 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。只有宿主能确认的本地 Firefox profile 仍需要兼容性偏好时，才关闭浏览器开关；远程浏览器、未找到 profile 或 `user.js` 不可读只显示提示，不冒充“已确认”。权限未授权时主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
+- 页面 presence 上报 `permission` 与 `browserReady`，并区分两种时钟：`lastSeenMs`（在线，决定能否投递）与 `attentionMs`（最近一次用户事件，决定静默）。Web 端只在 `granted` 且 `browserReady !== false`、且在线窗口内（`pageIdleMs`）的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。页面收到 SSE keepalive 注释时按距上次上报的时间决定是否回一次 `beat`（最多每 `presenceBeatMs` 一次），因此闲置页面不会被判为过期；`beat` 只刷新在线，不刷新 `attentionMs`。只有宿主能确认的本地 Firefox profile 仍需要兼容性偏好时，才关闭浏览器开关；远程浏览器、未找到 profile 或 `user.js` 不可读只显示提示，不冒充“已确认”。权限未授权时主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
 - 数据路由要求 DSH Peer，并校验自定义请求头与同源来源。
 - 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。读取时先 `lstat` 拒绝符号链接与非普通文件，再按描述符比对设备/文件标识与硬链接数；POSIX 上校验属主与 0600 权限，不符合的文件被替换而不是信任。
 - Web 无页面点击必须先取得 DSH 的已认证入口，再附加目标深链；没有入口时降级并记录。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不算凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
@@ -103,9 +103,9 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 1. 每条路由显式声明鉴权策略；未知路径拒绝。
 2. 一次事件只产生一条 lane，不跨 lane 补发。
-3. 有可投递页面时，点击不打开新窗口。
+3. 点击不由插件再开窗口：OS 已打开的标签直接跳进 DSH，有页面时同时投递 SSE。
 4. 所有集合有上限，所有出站调用有超时。
-5. `src` 不使用轮询：`setInterval` 为零，定时器均为可取消的单次定时器。
+5. `src` 不使用轮询：`setInterval` 为零，定时器均为可取消的单次定时器；presence 心跳由 SSE keepalive 驱动，不新增定时器。
 6. domain 不依赖 IO、框架或三方包。
 7. 日志与账本不包含令牌、Cookie 或通知正文。
 8. 桌面端不注册 Service Worker；DSH Desktop 的页面级通知与 Windows `dsh://open` Toast 投递尚未真机验证：Linux D-Bus 的 `ActionInvoked` 直接回调宿主，Windows Toast 的 `/click` 在桌面端返回 `desktop-unsupported`。
@@ -125,6 +125,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 | 浏览器点击到会话切换 | p99 < 1s |
 | 宿主常驻内存 | < 30MB |
 | 每页面 SSE 队列 | ≤16 条 |
+| 页面 presence 心跳 | ≤1 次/分钟/页面，仅在有 SSE 流时 |
 | 同时运行的 Toast helper | 3 并发，8 排队，等待上限 5s |
 | 点击账本 | 5 × 1MB 轮转 |
 | 启动自检 | < 50ms |
@@ -135,9 +136,9 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 | 失效 | 用户可见结果 | 降级动作 |
 | --- | --- | --- |
-| 页面 SSE 断开 | 下一条提醒改走原生 | 连接 close 事件从注册表移除；不用心跳轮询 |
+| 页面 SSE 断开 | 下一条提醒改走原生 | 连接 close 事件从注册表移除；心跳只刷新 presence，不重建 SSE |
 | 浏览器通知权限被拒 | 无浏览器通知 | 页面侧返回 `permission-denied`，不请求权限、不轮询；原生线不受影响 |
-| 页面超过 2 分钟没有新的 presence 事件 | 聚焦静默可能不再生效 | 保守边界：过期报告不作为“用户在看”的证据；不引入轮询心跳 |
+| 页面超过 2 分钟没有用户事件 | 聚焦静默不再生效 | 过期用户事件不作为“用户在看”的证据；心跳只证明页面在线，不延长这个窗口 |
 | 浏览器窗口最小化/被遮挡 | 点击恢复窗口，可能仍不置顶 | Firefox 需保持 `notificationserver` pref=false 才能收到点击；Windows 不授予浏览器前台权时只恢复不置顶，不伪造前台权 |
 | 原生后端不可用 | 无系统通知 | Linux 首次原生投递时探测，失败后 60 秒内不重复探测；Windows 首次 `show` 同时完成注册与显示，失败按 `dropped` 记录；`/status` 反映最近一次可用性 |
 | 协议注册缺失 | 点击落 HTTP 兜底 | Windows 原生后端在首次投递时注册 AUMID 与协议；注册失败则本次原生投递失败，不阻断插件加载 |

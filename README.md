@@ -45,7 +45,7 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 | 项目 | 浏览器管线 | 原生管线 |
 | --- | --- | --- |
 | 投递方式 | 页面级 `Notification`，投递失败时由 Service Worker 重试 | Windows Toast/Linux D-Bus |
-| 点击行为 | 留在页面内切换会话并恢复窗口 | Windows web 端打开回环落地页，桌面端用 `dsh://open` 抬窗，Linux 在宿主进程内回调 |
+| 点击行为 | 留在页面内切换会话并恢复窗口 | Windows web 端打开回环页后转入 DSH，桌面端用 `dsh://open` 抬窗，Linux 在宿主进程内回调 |
 | 页面关闭后 | 不再可用 | 仍可投递 |
 
 ### 浏览器通知权限

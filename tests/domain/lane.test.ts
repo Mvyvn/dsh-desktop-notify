@@ -37,11 +37,17 @@ describe('decideLane', () => {
   })
 
   it('uses the native lane when browser notifications are disabled', () => {
-    expect(decideLane({ ...base, runtime: 'web', browser: false })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'web', browser: false })).toEqual({
+      kind: 'native',
+      reason: 'browser-disabled',
+    })
   })
 
   it('uses the native lane when no web page is attached', () => {
-    expect(decideLane({ ...base, runtime: 'web', pages: [] })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'web', pages: [] })).toEqual({
+      kind: 'native',
+      reason: 'no-page',
+    })
   })
 
   it('never sends a browser notification to a page without permission', () => {
@@ -50,7 +56,10 @@ describe('decideLane', () => {
       focused: true,
       permission: 'default',
     })
-    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({
+      kind: 'native',
+      reason: 'permission',
+    })
   })
 
   it('never sends a browser notification to a Firefox page needing compatibility setup', () => {
@@ -59,7 +68,10 @@ describe('decideLane', () => {
       focused: true,
       browserReady: false,
     })
-    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'web', pages: [blocked] })).toEqual({
+      kind: 'native',
+      reason: 'browser-ready',
+    })
   })
 
   it('uses the browser lane on desktop while a page is attached', () => {
@@ -70,7 +82,10 @@ describe('decideLane', () => {
   })
 
   it('uses the native lane on desktop with no attached page', () => {
-    expect(decideLane({ ...base, runtime: 'desktop', pages: [] })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'desktop', pages: [] })).toEqual({
+      kind: 'native',
+      reason: 'desktop-no-page',
+    })
   })
 
   it('silences the session the user is reading', () => {
@@ -104,8 +119,25 @@ describe('decideLane', () => {
   it('refuses to deliver to a page without a stream or with a stale report', () => {
     const detached = page({ pageId: 'p_0000000000000002', streams: 0 })
     const stale = page({ pageId: 'p_0000000000000003', lastSeenMs: NOW - 11 * 60 * 1000 })
-    expect(decideLane({ ...base, runtime: 'web', pages: [detached] })).toEqual({ kind: 'native' })
-    expect(decideLane({ ...base, runtime: 'web', pages: [stale] })).toEqual({ kind: 'native' })
+    expect(decideLane({ ...base, runtime: 'web', pages: [detached] })).toEqual({
+      kind: 'native',
+      reason: 'no-page',
+    })
+    expect(decideLane({ ...base, runtime: 'web', pages: [stale] })).toEqual({
+      kind: 'native',
+      reason: 'page-idle',
+    })
+  })
+
+  it('keeps delivering to a beat-refreshed page that nobody touched', () => {
+    const beatOnly = page({
+      pageId: 'p_0000000000000007',
+      lastSeenMs: NOW,
+      attentionMs: NOW - 5 * 60 * 1000,
+    })
+    expect(
+      decideLane({ ...base, runtime: 'web', sessionId: 'session-b', pages: [beatOnly] }),
+    ).toEqual({ kind: 'browser', pageId: 'p_0000000000000007' })
   })
 
   it('produces exactly one lane kind for every input combination', () => {
@@ -144,6 +176,16 @@ describe('silenceReason', () => {
       lastSeenMs: NOW - 2 * 60 * 1000 - 1,
     })
     expect(silenceReason({ mode: 'tab', sessionId: null, pages: [stale], now: NOW })).toBeNull()
+  })
+
+  it('does not treat a liveness beat as attention', () => {
+    const beatOnly = page({
+      pageId: 'p_0000000000000008',
+      focused: true,
+      lastSeenMs: NOW,
+      attentionMs: NOW - 2 * 60 * 1000 - 1,
+    })
+    expect(silenceReason({ mode: 'tab', sessionId: null, pages: [beatOnly], now: NOW })).toBeNull()
   })
 
   it('does not silence for an unfocused page', () => {

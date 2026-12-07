@@ -4,13 +4,28 @@
 /**
  * Page presence reporting.
  *
- * Focus, blur, visibility, hash, and pagehide are the only triggers — there is
- * no heartbeat. A report carries a monotonically increasing sequence so the
- * host can drop a delayed focus over a newer blur. `pagehide` sends with
- * `keepalive` so the browser finishes the request while the page unloads.
+ * Focus, blur, visibility, hash, and pagehide are the user-driven triggers. A
+ * report carries a monotonically increasing sequence so the host can drop a
+ * delayed focus over a newer blur; `pagehide` sends with `keepalive` so the
+ * browser finishes the request while the page unloads.
+ *
+ * A quiet tab is also kept alive by the transport: each SSE keepalive comment
+ * asks the page for a beat, and the page answers at most once per interval.
+ * Without that refresh the host stops considering an idle page deliverable
+ * after its presence window expires and silently falls back to the native
+ * channel. A beat is not an interaction: it refreshes presence but never counts
+ * as attention, so the silence policy still treats a page nobody touched as
+ * unattended. Driving the beat from the keepalive rather than a timer keeps the
+ * "no polling" rule: a page with no stream beats nothing.
  */
 
-import type { PagePermission, PageReport, PageVisibility, Runtime } from '../shared/contract.ts'
+import {
+  LIMITS,
+  type PagePermission,
+  type PageReport,
+  type PageVisibility,
+  type Runtime,
+} from '../shared/contract.ts'
 
 /** DOM surface used by presence; `Document` and `Window` satisfy it. */
 export interface PresenceDocument {
@@ -46,6 +61,10 @@ export interface PresenceOptions {
   readonly getSessionId: () => string | null
   readonly getPermission?: () => PagePermission
   readonly getBrowserReady?: () => boolean
+  /** Minimum gap between transport-driven beats; `0` disables them. */
+  readonly beatAfterMs?: number
+  /** Clock seam for tests; the page uses the real one. */
+  readonly now?: () => number
   readonly send: (report: PageReport, keepalive: boolean) => void
 }
 
@@ -53,6 +72,8 @@ export interface PresenceOptions {
 export interface Presence {
   dispose(): void
   reportNow(keepalive?: boolean): void
+  /** One transport keepalive tick: beat when the last report is old enough. */
+  pulse(): void
   readonly seq: number
 }
 
@@ -79,15 +100,19 @@ export function readPagePermission(): PagePermission {
  */
 export function createPresence(options: PresenceOptions): Presence {
   const { document, window, location } = options
+  const beatAfterMs = options.beatAfterMs ?? LIMITS.presenceBeatMs
+  const now = options.now ?? Date.now
   let seq = 0
   let disposed = false
+  let lastReportMs = 0
 
-  const report = (keepalive: boolean, forcedHidden: boolean): void => {
+  const report = (keepalive: boolean, forcedHidden: boolean, beat: boolean): void => {
     if (disposed) return
     const visibility: PageVisibility =
       forcedHidden || document.visibilityState !== 'visible' ? 'hidden' : 'visible'
     const focused = visibility === 'visible' && document.hasFocus()
     seq += 1
+    lastReportMs = now()
     const path = `${location.pathname}${location.search}${location.hash}`.slice(0, PATH_MAX)
     options.send(
       {
@@ -100,25 +125,26 @@ export function createPresence(options: PresenceOptions): Presence {
         runtime: options.runtime,
         permission: options.getPermission?.() ?? readPagePermission(),
         browserReady: options.getBrowserReady?.() ?? true,
+        ...(beat ? { beat: true } : {}),
       },
       keepalive,
     )
   }
 
   const onFocus = (): void => {
-    report(false, false)
+    report(false, false, false)
   }
   const onBlur = (): void => {
-    report(false, false)
+    report(false, false, false)
   }
   const onVisibility = (): void => {
-    report(false, false)
+    report(false, false, false)
   }
   const onHash = (): void => {
-    report(false, false)
+    report(false, false, false)
   }
   const onPageHide = (): void => {
-    report(true, true)
+    report(true, true, false)
   }
 
   window.addEventListener('focus', onFocus)
@@ -138,7 +164,12 @@ export function createPresence(options: PresenceOptions): Presence {
       document.removeEventListener('visibilitychange', onVisibility)
     },
     reportNow(keepalive = false) {
-      report(keepalive, false)
+      report(keepalive, false, false)
+    },
+    pulse() {
+      if (disposed || !Number.isFinite(beatAfterMs) || beatAfterMs <= 0) return
+      if (lastReportMs === 0 || now() - lastReportMs < beatAfterMs) return
+      report(false, false, true)
     },
     get seq() {
       return seq

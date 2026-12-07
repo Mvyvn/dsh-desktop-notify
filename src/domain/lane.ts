@@ -12,14 +12,28 @@
  */
 
 import type { Runtime } from '../shared/contract.ts'
-import { type DeliveryPage, pickAttachedPage, pickDeliveryPage } from './page-selection.ts'
+import {
+  type DeliveryPage,
+  deliveryRefusal,
+  pickAttachedPage,
+  pickDeliveryPage,
+} from './page-selection.ts'
 import { type SilenceMode, type SilenceReason, silenceReason } from './silence.ts'
 
 /** The one channel a notification takes. */
 export type Lane =
   | { readonly kind: 'browser'; readonly pageId: string }
-  | { readonly kind: 'native' }
+  | { readonly kind: 'native'; readonly reason: NativeReason }
   | { readonly kind: 'silent'; readonly reason: SilenceReason }
+
+/** Why a notification took the native channel. */
+export type NativeReason =
+  | 'browser-disabled'
+  | 'no-page'
+  | 'page-idle'
+  | 'permission'
+  | 'browser-ready'
+  | 'desktop-no-page'
 
 /** Inputs of one lane decision. */
 export interface LaneInput {
@@ -45,14 +59,15 @@ export function decideLane(input: LaneInput): Lane {
     now: input.now,
   })
   if (reason !== null) return { kind: 'silent', reason }
+  if (!input.browser) return { kind: 'native', reason: 'browser-disabled' }
   if (input.runtime === 'desktop') {
-    if (!input.browser) return { kind: 'native' }
     const attached = pickAttachedPage(input.pages)
     return attached === undefined
-      ? { kind: 'native' }
+      ? { kind: 'native', reason: 'desktop-no-page' }
       : { kind: 'browser', pageId: attached.pageId }
   }
-  if (!input.browser) return { kind: 'native' }
   const page = pickDeliveryPage(input.pages, input.now)
-  return page === undefined ? { kind: 'native' } : { kind: 'browser', pageId: page.pageId }
+  return page === undefined
+    ? { kind: 'native', reason: deliveryRefusal(input.pages) }
+    : { kind: 'browser', pageId: page.pageId }
 }

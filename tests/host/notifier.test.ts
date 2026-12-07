@@ -12,7 +12,7 @@ import { createNotifier, type NativePort } from '../../src/host/notifier.ts'
 import { PageRegistry } from '../../src/host/page-registry.ts'
 import type { SseHub } from '../../src/host/sse-channel.ts'
 import { createTokenService } from '../../src/host/token.ts'
-import type { Runtime } from '../../src/shared/contract.ts'
+import { LIMITS, type Runtime } from '../../src/shared/contract.ts'
 import { makePageId } from '../../src/shared/ids.ts'
 import { normalizeKindSettings } from '../../src/shared/kinds.ts'
 
@@ -45,9 +45,11 @@ function setup(
   runtime: Runtime = 'web',
   overrides: Partial<PluginConfig> = {},
   iconPath: string | null = null,
+  log: LoggerLike = logger,
 ) {
   let current = runtime
-  const registry = new PageRegistry({ now: () => NOW })
+  let nowMs = NOW
+  const registry = new PageRegistry({ now: () => nowMs })
   const hub = { send: vi.fn(() => true) } as unknown as SseHub & { send: ReturnType<typeof vi.fn> }
   const backend = {
     kind: 'win32-toast',
@@ -72,8 +74,8 @@ function setup(
     metrics,
     native,
     config: { ...config, ...overrides },
-    now: () => NOW,
-    log: logger,
+    now: () => nowMs,
+    log,
     runtime: () => current,
     origin: () => ORIGIN,
     iconPath,
@@ -87,6 +89,9 @@ function setup(
     notifier,
     setRuntime: (next: Runtime) => {
       current = next
+    },
+    advance: (ms: number) => {
+      nowMs += ms
     },
   }
 }
@@ -334,5 +339,24 @@ describe('createNotifier', () => {
       delivered: false,
       reason: 'kind-disabled',
     })
+  })
+
+  it('records why an idle page fell back to native', async () => {
+    const info = vi.fn()
+    const test = setup('web', {}, null, {
+      debug: vi.fn(),
+      info,
+      warn: vi.fn(),
+      error: vi.fn(),
+    })
+    attach(test.registry, 'session-b')
+    test.advance(LIMITS.pageIdleMs + 1)
+    expect(await test.notifier.notify(intent)).toEqual({ lane: 'native', delivered: true })
+    // The channel switch is invisible to the user, so the reason has to be
+    // readable in the ordinary (info-level) log.
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ lane: 'page-idle', kind: 'turn-end' }),
+      'delivery.native',
+    )
   })
 })

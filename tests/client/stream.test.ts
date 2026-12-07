@@ -76,6 +76,18 @@ describe('createSseParser', () => {
     createSseParser((message) => messages.push(message)).push('event: x\r\ndata: 1\r\n\r\n')
     expect(messages).toEqual([{ event: 'x', data: '1' }])
   })
+
+  it('reports a comment-only block as one keepalive tick', () => {
+    const messages: SseMessage[] = []
+    const ping = vi.fn()
+    const parser = createSseParser((message) => messages.push(message), ping)
+    parser.push(': ping\n\n')
+    parser.push(': keepalive\n\n')
+    // A frame that carries data is not a tick even when it has a comment.
+    parser.push(': note\nevent: deliver\ndata: {}\n\n')
+    expect(ping).toHaveBeenCalledTimes(2)
+    expect(messages).toEqual([{ event: 'deliver', data: '{}' }])
+  })
 })
 
 describe('parseDelivery', () => {
@@ -135,6 +147,30 @@ describe('createEventStream', () => {
     expect(deliveries[0]).toEqual(validDelivery())
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('pageId=p_0123456789abcdef')
 
+    stream.dispose()
+  })
+
+  it('forwards a keepalive frame to the page', async () => {
+    const ping = vi.fn()
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(streamOf(': ping\n\nevent: bye\ndata: {"reason":"shutdown"}\n\n'), {
+          status: 200,
+        }),
+    )
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: new FakeDocument() as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      onDelivery: () => undefined,
+      onPing: ping,
+      retryDelayMs: 60_000,
+    })
+    stream.start()
+    await vi.waitFor(() => {
+      expect(ping).toHaveBeenCalledTimes(1)
+    })
     stream.dispose()
   })
 

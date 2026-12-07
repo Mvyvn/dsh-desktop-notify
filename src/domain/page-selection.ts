@@ -7,6 +7,9 @@
  * A page receives a delivery only while it holds an SSE stream and has
  * reported within the idle window. Focus wins over recency; the page id
  * breaks ties so the choice is deterministic for a given snapshot.
+ *
+ * Two clocks are kept apart: `lastSeenMs` is liveness and decides delivery,
+ * `attentionMs` is the last user-driven report and decides silence.
  */
 
 import { LIMITS, type PagePermission } from '../shared/contract.ts'
@@ -17,6 +20,8 @@ export interface DeliveryPage {
   readonly focused: boolean
   readonly sessionId: string | null
   readonly lastSeenMs: number
+  /** Last user-driven report; falls back to `lastSeenMs` when absent. */
+  readonly attentionMs?: number
   readonly streams: number
   /** Missing means an older page report; treat it as browser-capable. */
   readonly permission?: PagePermission
@@ -38,13 +43,32 @@ export function isDeliverable(page: DeliveryPage, now: number): boolean {
 
 /** Whether a page is fresh enough to make a silence decision. */
 export function isFresh(page: DeliveryPage, now: number): boolean {
-  return page.streams > 0 && ageMs(page.lastSeenMs, now) <= LIMITS.pageFreshMs
+  return page.streams > 0 && ageMs(page.attentionMs ?? page.lastSeenMs, now) <= LIMITS.pageFreshMs
 }
 
 function isBetter(candidate: DeliveryPage, current: DeliveryPage): boolean {
   if (candidate.focused !== current.focused) return candidate.focused
   if (candidate.lastSeenMs !== current.lastSeenMs) return candidate.lastSeenMs > current.lastSeenMs
   return candidate.pageId < current.pageId
+}
+
+/**
+ * Why no page can take a delivery, for diagnostics.
+ *
+ * Only pages holding a stream are considered: a page that is closed is
+ * `no-page`, not a broken one.
+ */
+export type PageRefusal = 'no-page' | 'permission' | 'browser-ready' | 'page-idle'
+
+/** The first reason no attached page is deliverable. */
+export function deliveryRefusal(pages: readonly DeliveryPage[]): PageRefusal {
+  const attached = pages.filter((page) => page.streams > 0)
+  if (attached.length === 0) return 'no-page'
+  if (attached.every((page) => page.permission !== undefined && page.permission !== 'granted')) {
+    return 'permission'
+  }
+  if (attached.every((page) => page.browserReady === false)) return 'browser-ready'
+  return 'page-idle'
 }
 
 /**
