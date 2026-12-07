@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { buildSelfCheck, type SelfCheckInput } from '../../src/host/self-check.ts'
 
 const good: SelfCheckInput = {
-  version: '3.0.0-rc.2',
+  version: '3.0.0-rc.3',
   dshVersion: '0.2.2-rc.5',
   tokenDegraded: false,
   routeCount: 9,

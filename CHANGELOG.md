@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [3.0.0-rc.3] - 2026-12-08
+
 ### Changed
 
 - OS entrance tokens are single-use: `/click`, `/activate` and the native activation callback share one `jti` reservation, and a replay returns 409 `token-reused`. A click that reached nothing returns its reservation so a retry still works.
