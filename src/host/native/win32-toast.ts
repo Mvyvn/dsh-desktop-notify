@@ -459,8 +459,10 @@ class Win32ToastBackend implements NotificationBackend {
   /** When the last registration attempt failed; a retry waits out the window. */
   private registrationFailedAt = 0
   private probeSucceeded = false
-  /** Whether this process put at least one toast into the history. */
-  private shownAny = false
+  /** Whether a show helper actually started; a shutdown clear is only needed then. */
+  private showStarted = false
+  /** Set before the pool closes, so an admitted show cannot start afterwards. */
+  private stopping = false
   private helper: Promise<string> | undefined
   private tempDirectory: string | undefined
   /** The icon asset does not change, so its `file:` URI is resolved once. */
@@ -506,7 +508,7 @@ class Win32ToastBackend implements NotificationBackend {
   }
 
   async show(item: NotificationItem): Promise<BackendResult> {
-    if (this.disposed) return FAILURE_DISPOSED
+    if (this.disposed || this.stopping) return FAILURE_DISPOSED
     if (this.platform !== 'win32') return FAILURE_PLATFORM
     if (hasInvalidXmlCharacter(item.title) || hasInvalidXmlCharacter(item.body)) {
       return FAILURE_TEXT_INVALID
@@ -533,7 +535,6 @@ class Win32ToastBackend implements NotificationBackend {
       timeoutMs: PROCESS_TIMEOUT_MS,
     })
     if (outcome.kind === 'ok') {
-      this.shownAny = true
       return { ok: true }
     }
     return { ok: false, reason: `toast-${outcome.kind}` }
@@ -553,9 +554,9 @@ class Win32ToastBackend implements NotificationBackend {
     // that landed after `History.Clear` would survive the shutdown it was
     // meant to be removed by.
     await this.stopShowing()
-    // No toast of this process reached the history, so there is nothing to
-    // remove and no reason to start a helper.
-    if (!this.shownAny) return true
+    // A show that started but whose success flag has not been written yet is
+    // exactly the toast a clear must not miss.
+    if (!this.showStarted) return true
     const helper = await this.prepareHelper()
     if (helper === null) return false
     const outcome = await this.runProcess({
@@ -573,6 +574,7 @@ class Win32ToastBackend implements NotificationBackend {
 
   /** Refuse waiting shows, abort running ones, and wait for them to settle. */
   private async stopShowing(): Promise<void> {
+    this.stopping = true
     this.pool.close()
     for (const controller of this.active) controller.abort()
     await Promise.all([...this.pending])
@@ -734,7 +736,14 @@ class Win32ToastBackend implements NotificationBackend {
    * deadlock the first notification.
    */
   private async runShowProcess(request: ProcessRequest): Promise<ProcessOutcome> {
-    const result = await this.pool.run(() => this.runProcess(request))
+    if (this.stopping) return { kind: 'cancelled', code: null, stdout: '' }
+    const result = await this.pool.run<ProcessOutcome>(() => {
+      // A slot can be granted after `stopShowing` already closed the pool: the
+      // task body is the last moment that can still refuse to spawn.
+      if (this.stopping) return Promise.resolve({ kind: 'cancelled', code: null, stdout: '' })
+      this.showStarted = true
+      return this.runProcess(request)
+    })
     if (result.kind === 'ran') return result.value
     return { kind: 'overloaded', code: null, stdout: '' }
   }

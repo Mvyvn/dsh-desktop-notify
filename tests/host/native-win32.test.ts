@@ -529,6 +529,8 @@ describe('win32 toast backend', () => {
     expect(clear).toBeDefined()
     expect(clear?.args).toContain('-Aumid')
     expect(clear?.stdin).toBeUndefined()
+    // The call is terminal: a late show is refused instead of landing after it.
+    await expect(backend.show(item())).resolves.toMatchObject({ ok: false, reason: 'disposed' })
     await backend.dispose()
   })
 
