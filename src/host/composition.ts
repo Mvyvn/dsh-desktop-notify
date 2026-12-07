@@ -37,7 +37,7 @@ import { selectBackend } from './native/select.ts'
 import { createNativeActivation } from './native-activation.ts'
 import { createNotifier, type Notifier } from './notifier.ts'
 import { PageRegistry } from './page-registry.ts'
-import { packageRootFrom, serviceWorkerPath } from './paths.ts'
+import { notificationIconPath, packageRootFrom, serviceWorkerPath } from './paths.ts'
 import { createRateLimiter } from './rate-limit.ts'
 import { createAckHandler } from './routes/ack.ts'
 import { createActivateHandler } from './routes/activate.ts'
@@ -210,10 +210,17 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     log: logger,
     runtime,
     origin: () => ctx.webServer.getOrigin(),
+    iconPath: notificationIconPath(root),
   })
   const api = createNotifyApi({ config, notifier, now })
   let disposed = false
-  const startupReporter = createStartupReporter({ ctx, notifier, logger })
+  const startupReporter = createStartupReporter({
+    ctx,
+    notifier,
+    logger,
+    browserEnabled: () => config.browser,
+    hasPage: () => registry.deliveryPages().some((page) => page.streams > 0),
+  })
 
   ctx.effect(
     () =>

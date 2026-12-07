@@ -38,6 +38,19 @@ const DEFAULT_ACTION = 'default'
 /** Label for the single notification action. */
 const ACTION_LABEL = '打开'
 
+/** Freedesktop sound name requested for every notification. */
+const SOUND_NAME = 'message-new-instant'
+
+/**
+ * Hints ask the daemon for its system event sound.
+ *
+ * `sound-name` is the documented request; a server that does not implement it
+ * falls back to its own behaviour, which is the platform default we want.
+ */
+function hintsOf(_item: NotificationItem): ReadonlyMap<string, WireValue> {
+  return new Map<string, WireValue>([['sound-name', SOUND_NAME]])
+}
+
 /**
  * Resolve the session bus address with the v2 fallbacks.
  *
@@ -280,11 +293,11 @@ class LinuxDbusBackend implements NotificationBackend {
         body: [
           APP_NAME,
           0,
-          '',
+          item.iconPath ?? '',
           dbusText(item.title),
           dbusText(item.body),
           item.activationUrl === null ? [] : [DEFAULT_ACTION, ACTION_LABEL],
-          [],
+          hintsOf(item),
           -1,
         ],
       })

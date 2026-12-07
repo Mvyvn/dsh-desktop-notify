@@ -40,6 +40,7 @@ function item(overrides: Partial<NotificationItem> = {}): NotificationItem {
     body: '会话 A 的本轮回复已完成。',
     tag: 'ddn:d_0123456789abcdef',
     activationUrl: 'http://127.0.0.1:3080/dnotify/activate?t=ddn1.payload.signature',
+    iconPath: null,
     targetKind: 'session',
     createdAtMs: NOW,
     ...overrides,
@@ -151,6 +152,27 @@ describe('toast XML', () => {
     const xml = buildToastXml({ title: 'title', body: 'body', launch: null })
     expect(xml).not.toContain('activationType')
     expect(xml).not.toContain('launch=')
+  })
+
+  it('renders the app logo and the system sound', () => {
+    const xml = buildToastXml({
+      title: 'title',
+      body: 'body',
+      launch: null,
+      iconSrc: 'file:///D:/Program/dsh-desktop-notify/assets/deepseek-whale.png',
+    })
+    expect(xml).toContain(
+      '<image placement="appLogoOverride" src="file:///D:/Program/dsh-desktop-notify/assets/deepseek-whale.png"/>',
+    )
+    expect(xml).toContain('<audio src="ms-winsoundevent:Notification.Default"/>')
+    expect(xml).not.toContain('<actions>')
+  })
+
+  it('omits the image when the delivery has none', () => {
+    const xml = buildToastXml({ title: 't', body: 'b', launch: null, iconSrc: null })
+    expect(xml).not.toContain('<image')
+    // The system sound is always requested: there is no silent mode.
+    expect(xml).toContain('<audio')
   })
 
   it('accepts XML whitespace and rejects other controls and lone surrogates', () => {

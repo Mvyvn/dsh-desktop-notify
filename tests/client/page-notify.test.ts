@@ -62,7 +62,7 @@ describe('createPageNotifier', () => {
     expect(notification?.options).toEqual({
       body: delivery.body,
       tag: delivery.tag,
-      silent: true,
+      silent: false,
     })
 
     notification?.click()

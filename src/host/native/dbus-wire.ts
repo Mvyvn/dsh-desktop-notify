@@ -722,15 +722,30 @@ function encodeValue(
       return index + 1
     case 'a': {
       if (signature.slice(index, index + 5) === 'a{sv}') {
-        if (!Array.isArray(value) || value.length !== 0) {
-          throw new RangeError('only the empty a{sv} dictionary can be encoded')
+        if (Array.isArray(value)) {
+          if (value.length !== 0) throw new RangeError('dictionary value expected')
+          writer.align(4)
+          writer.u32(0)
+          // Array data starts on the element boundary even when the array is
+          // empty; other D-Bus writers align here, and skipping it would shift
+          // every following value by four bytes.
+          writer.align(8)
+          return index + 5
         }
+        if (!(value instanceof Map)) throw new RangeError('dictionary value expected')
         writer.align(4)
+        const lengthOffset = writer.length
         writer.u32(0)
-        // Array data starts on the element boundary even when the array is
-        // empty; other D-Bus writers align here, and skipping it would shift
-        // every following value by four bytes.
         writer.align(8)
+        const dataStart = writer.length
+        for (const [key, entry] of value) {
+          writer.align(8)
+          writeString(writer, key)
+          const variant = variantOf(entry)
+          writeSignature(writer, variant.type)
+          encodeValue(writer, variant.type, 0, variant.value, depth + 1)
+        }
+        writer.patchU32(lengthOffset, writer.length - dataStart)
         return index + 5
       }
       if (signature[index + 1] === '{') throw new RangeError('dictionary signature unsupported')
@@ -752,6 +767,16 @@ function encodeValue(
     default:
       throw new RangeError('signature type unsupported')
   }
+}
+
+/** The variant signature one dictionary entry is written with. */
+function variantOf(value: WireValue): { readonly type: string; readonly value: WireValue } {
+  if (typeof value === 'string') return { type: 's', value }
+  if (typeof value === 'boolean') return { type: 'b', value }
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    return value < 0 ? { type: 'i', value } : { type: 'u', value }
+  }
+  throw new RangeError('unsupported variant value')
 }
 
 function requireNumber(value: WireValue, min: number, max: number): number {

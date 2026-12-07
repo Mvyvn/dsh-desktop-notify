@@ -82,6 +82,14 @@ const TEMPLATES: Record<NotificationKind, Template> = {
     defaultTitle: '⏳ DSH 等待你的确认',
     fallback: '[工具]（等待你的确认）',
   },
+  question: {
+    defaultTitle: '❓ DSH 等待你的回答',
+    fallback: '等待你的回答',
+  },
+  denied: {
+    defaultTitle: '🚫 DSH 操作被自动拒绝',
+    fallback: '操作未获批准',
+  },
   'job-settled': {
     defaultTitle: '🧰 DSH 后台任务结束',
     fallback: '后台任务已结束',

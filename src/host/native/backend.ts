@@ -26,6 +26,8 @@ export interface NotificationItem {
    * it may contain a capability token and must never be logged.
    */
   readonly activationUrl: string | null
+  /** Absolute PNG path used as the notification logo, or `null` when absent. */
+  readonly iconPath: string | null
   readonly targetKind: TargetKind
   readonly createdAtMs: number
 }

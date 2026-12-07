@@ -117,7 +117,7 @@ describe('parseConfig', () => {
     })
     expect(config).toMatchObject({ browser: true, silence: 'session', native: true, debug: false })
     expect(config.api).toBe(false)
-    expect(config.kindSettings).toHaveLength(10)
+    expect(config.kindSettings).toHaveLength(12)
   })
 })
 

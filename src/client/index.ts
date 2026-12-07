@@ -130,6 +130,8 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
 
   let reportNow: () => void = () => undefined
   let browserReady = !isFirefoxOnWindows()
+  /** Connections this page has held; the first one is the load-time report. */
+  let helloCount = 0
   const tracker = createSessionTracker({
     sessions,
     onChange: () => {
@@ -202,12 +204,15 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
   }
   window.addEventListener('pagehide', closePageNotifications)
 
+  // The desktop shell renders the same plugin page, so the configuration form
+  // and the startup report are not web-only. Only the browser permission
+  // prompt is: Electron grants page notifications without asking the page.
+  if (ui !== undefined) {
+    registerSettingsUi(ctx, { react: ui.react as ReactLike })
+  }
+  void reportStartup()
   if (runtime === 'web') {
     installPermissionPrompt(ctx)
-    if (ui !== undefined) {
-      registerSettingsUi(ctx, { react: ui.react as ReactLike })
-    }
-    void reportStartup()
   }
 
   const stopPermissionReporting =
@@ -225,6 +230,12 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       // Re-announce after a reconnect: a delivery decision must not depend on
       // a report that only happened before the connection dropped.
       presence.reportNow()
+      // The first hello closes over the connection the load-time report
+      // covers. A later one is a reconnect, which is how a host restart
+      // reaches this page, and the new host's brief is still waiting for the
+      // market count.
+      helloCount += 1
+      if (helloCount > 1) void reportStartup()
     },
     onDelivery: (delivery: Delivery) => {
       void presentDelivery(runtime, delivery, pageNotifier)

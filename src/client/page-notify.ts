@@ -123,8 +123,10 @@ export function createPageNotifier(options: PageNotifierOptions): PageNotifier {
         notification = new ctor(delivery.title, {
           body: delivery.body,
           tag: delivery.tag,
-          // The OS toast is the reminder; a second chime on every turn is not.
-          silent: true,
+          // The platform's notification channel owns the sound: silent here
+          // would mute the browser lane even when the user asked for the
+          // system chime, and a custom sound is not part of this plugin.
+          silent: false,
         })
       } catch {
         return { shown: false, reason: 'show-failed' }

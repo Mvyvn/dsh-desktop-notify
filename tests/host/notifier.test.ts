@@ -41,7 +41,11 @@ const intent: NotificationIntent = {
   body: '会话 的本轮回复已完成。',
 }
 
-function setup(runtime: Runtime = 'web', overrides: Partial<PluginConfig> = {}) {
+function setup(
+  runtime: Runtime = 'web',
+  overrides: Partial<PluginConfig> = {},
+  iconPath: string | null = null,
+) {
   let current = runtime
   const registry = new PageRegistry({ now: () => NOW })
   const hub = { send: vi.fn(() => true) } as unknown as SseHub & { send: ReturnType<typeof vi.fn> }
@@ -72,6 +76,7 @@ function setup(runtime: Runtime = 'web', overrides: Partial<PluginConfig> = {}) 
     log: logger,
     runtime: () => current,
     origin: () => ORIGIN,
+    iconPath,
   })
   return {
     registry,
@@ -116,6 +121,13 @@ describe('createNotifier', () => {
     expect(item.tag).toMatch(/^ddn:d_[0-9a-f]{16}$/)
     expect(item.targetKind).toBe('session')
     expect(test.metrics.snapshot()).toMatchObject({ deliveries: 1, native: 1, browser: 0 })
+  })
+
+  it('forwards the logo path to the native backend', async () => {
+    const test = setup('web', {}, '/assets/deepseek-whale.png')
+    await test.notifier.notify(intent)
+    const item = test.backend.show.mock.calls[0]?.[0] as { iconPath: string | null }
+    expect(item.iconPath).toBe('/assets/deepseek-whale.png')
   })
 
   it('uses the browser lane when a page is watching another session', async () => {

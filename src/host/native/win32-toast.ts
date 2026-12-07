@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ROUTE_PREFIX } from '../../shared/contract.ts'
 import type { BackendResult, NotificationBackend, NotificationItem } from './backend.ts'
 
@@ -33,6 +33,9 @@ const APP_ID = 'DSH'
 
 /** Name shown above a toast; changing it does not change the history identity. */
 const APP_DISPLAY_NAME = 'DeepSeek Harness'
+
+/** The system toast sound; the OS owns the actual wave file. */
+const DEFAULT_SOUND = 'ms-winsoundevent:Notification.Default'
 
 /** Protocol the toast launch uses; the handler is a fixed PowerShell command. */
 const CLICK_SCHEME = 'dsh-notify'
@@ -198,19 +201,28 @@ export interface ToastXmlInput {
    * Windows 11 unpackaged toasts do not deliver one on a real click.
    */
   readonly launch: string | null
+  /** Already-validated `file:` URI for the app logo, or `null`. */
+  readonly iconSrc?: string | null
 }
 
 /** Build a `ToastGeneric` document, with or without an activation. */
 export function buildToastXml(input: ToastXmlInput): string {
   const activation =
     input.launch === null ? '' : ` activationType="protocol" launch="${escapeXml(input.launch)}"`
+  const icon =
+    input.iconSrc === undefined || input.iconSrc === null
+      ? ''
+      : `<image placement="appLogoOverride" src="${escapeXml(input.iconSrc)}"/>`
   return (
     '<?xml version="1.0" encoding="utf-8"?>' +
     `<toast${activation}>` +
     '<visual><binding template="ToastGeneric">' +
     `<text>${escapeXml(input.title)}</text>` +
     `<text>${escapeXml(input.body)}</text>` +
-    '</binding></visual></toast>'
+    `${icon}` +
+    '</binding></visual>' +
+    `<audio src="${DEFAULT_SOUND}"/>` +
+    '</toast>'
   )
 }
 
@@ -458,7 +470,9 @@ class Win32ToastBackend implements NotificationBackend {
     if (item.title.trim() === '' && item.body.trim() === '') return FAILURE_TEXT_EMPTY
     const launch = item.activationUrl === null ? null : toastLaunch(item.activationUrl)
     if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
-    const xml = buildToastXml({ title: item.title, body: item.body, launch })
+    const iconSrc =
+      item.iconPath !== null && existsSync(item.iconPath) ? pathToFileURL(item.iconPath).href : null
+    const xml = buildToastXml({ title: item.title, body: item.body, launch, iconSrc })
     if (!(await this.ensureRegistration())) {
       return this.disposed ? FAILURE_DISPOSED : FAILURE_REGISTRATION
     }

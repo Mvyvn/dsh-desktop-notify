@@ -77,6 +77,12 @@ export interface HostContext {
   ): () => void
   on(event: 'session/event', listener: (session: unknown, event: unknown) => void): () => void
   on(event: 'subagent/end', listener: (info: unknown) => void): () => void
+  /** Human question waterfall; a listener must return the next answerer's result. */
+  on(
+    event: 'user-questions/request',
+    listener: (request: unknown, next: () => Promise<unknown>) => unknown,
+    options?: boolean | { readonly prepend?: boolean; readonly global?: boolean },
+  ): () => void
   on(
     event: 'webserver/request',
     listener: (

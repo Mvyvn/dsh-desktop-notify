@@ -31,9 +31,12 @@ const ITEM: NotificationItem = {
   body: '会话 A 的本轮回复已完成。',
   tag: 'turn-end',
   activationUrl: 'ddn1.capability-token-for-tests',
+  iconPath: null,
   targetKind: 'session',
   createdAtMs: 1_700_000_000_000,
 }
+
+const HINTS = new Map<string, WireValue>([['sound-name', 'message-new-instant']])
 
 function decodeFrame(buffer: Buffer): { message: DbusMessage; bytes: number } {
   const result = readFrame(buffer)
@@ -596,7 +599,22 @@ describe('D-Bus wire codec', () => {
     )
   })
 
-  it('does not encode a non-empty hint dictionary', () => {
+  it('encodes a non-empty hint dictionary as string variants', () => {
+    const encoded = encodeMessage({
+      kind: 'method-call',
+      serial: 1,
+      destination: NOTIFICATIONS_INTERFACE,
+      path: NOTIFICATIONS_PATH,
+      interface: NOTIFICATIONS_INTERFACE,
+      member: 'Notify',
+      signature: 'susssasa{sv}i',
+      body: ['DSH', 0, '', 't', 'b', ['default', '打开'], new Map([['x', 'y']]), -1],
+    })
+    const decoded = decodeFrame(encoded)
+    expect(decoded.message.body[6]).toEqual(new Map([['x', 'y']]))
+  })
+
+  it('rejects a variant value the codec cannot type', () => {
     expect(() =>
       encodeMessage({
         kind: 'method-call',
@@ -606,7 +624,7 @@ describe('D-Bus wire codec', () => {
         interface: NOTIFICATIONS_INTERFACE,
         member: 'Notify',
         signature: 'susssasa{sv}i',
-        body: ['DSH', 0, '', 't', 'b', ['default', '打开'], new Map([['x', 1]]), -1],
+        body: ['DSH', 0, '', 't', 'b', ['default', '打开'], new Map([['x', [1]]]), -1],
       }),
     ).toThrow(RangeError)
   })
@@ -745,7 +763,7 @@ describe('Linux D-Bus backend', () => {
       ITEM.title,
       ITEM.body,
       ['default', '打开'],
-      new Map(),
+      HINTS,
       -1,
     ])
 

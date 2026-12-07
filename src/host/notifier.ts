@@ -51,6 +51,8 @@ export interface NotifierDeps {
   readonly log: LoggerLike
   readonly runtime: () => Runtime
   readonly origin: () => string
+  /** Absolute PNG path used as the native notification logo. */
+  readonly iconPath?: string | null
   readonly makeDeliveryId?: () => DeliveryId
 }
 
@@ -143,6 +145,7 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     body: intent.body,
     tag: prepared.tag,
     activationUrl,
+    iconPath: deps.iconPath ?? null,
     targetKind: intent.target.kind,
     createdAtMs: prepared.createdAtMs,
   })

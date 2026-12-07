@@ -116,4 +116,270 @@ describe('startup reporter', () => {
     expect(intent.body).toBe('共有1个插件成功加载，1个插件运行异常，2个插件未启用')
     expect(intent.target).toEqual({ kind: 'page', page: 'plugins' })
   })
+
+  function manager(withMarket: boolean): HostContext {
+    return {
+      get: (name: string) =>
+        name === 'pluginManager'
+          ? {
+              listPlugins: async () => plugins,
+              listBundles: async () =>
+                withMarket ? bundles : bundles.filter((bundle) => bundle.name !== 'dshmarket'),
+            }
+          : undefined,
+    } as unknown as HostContext
+  }
+
+  function makeNotify() {
+    return vi.fn(async (_intent: NotificationIntent) => ({
+      lane: 'native' as const,
+      delivered: true,
+    }))
+  }
+
+  it('sends as soon as an early market report lands, without re-arming the wait', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = makeNotify()
+      const reporter = createStartupReporter({
+        ctx: manager(true),
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 30,
+        updateWaitMs: 10_000,
+      })
+      reporter.start()
+      reporter.reportUpdatable(3)
+      await vi.advanceTimersByTimeAsync(40)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).toContain(
+        '3个插件可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for the market on a desktop host too', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = makeNotify()
+      const reporter = createStartupReporter({
+        ctx: manager(true),
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 50,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(notify).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(60)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).not.toContain(
+        '可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends without the upgrade clause once the short wait expires', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = makeNotify()
+      const reporter = createStartupReporter({
+        ctx: manager(true),
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 50,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(60)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).not.toContain(
+        '可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends as soon as the page reports an unavailable market', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = makeNotify()
+      const reporter = createStartupReporter({
+        ctx: manager(true),
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 50,
+        marketWaitMs: 10_000,
+        browserEnabled: () => true,
+        hasPage: () => true,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(notify).not.toHaveBeenCalled()
+      reporter.reportUpdatable(null)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).not.toContain(
+        '可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends immediately when the report arrives during the wait', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = makeNotify()
+      const reporter = createStartupReporter({
+        ctx: manager(true),
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 10_000,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(notify).not.toHaveBeenCalled()
+      reporter.reportUpdatable(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).toContain(
+        '2个插件可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('startup page wait', () => {
+  it('waits for the first page when the browser lane is on', async () => {
+    vi.useFakeTimers()
+    try {
+      let open = false
+      const notify = vi.fn(async (_intent: NotificationIntent) => ({
+        lane: 'browser' as const,
+        delivered: true,
+      }))
+      const reporter = createStartupReporter({
+        ctx: {
+          get: (name: string) =>
+            name === 'pluginManager'
+              ? {
+                  listPlugins: async () => plugins,
+                  listBundles: async () => bundles.filter((b) => b.name !== 'dshmarket'),
+                }
+              : undefined,
+        } as unknown as HostContext,
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 1_000,
+        browserEnabled: () => true,
+        hasPage: () => open,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(20)
+      expect(notify).not.toHaveBeenCalled()
+      open = true
+      await vi.advanceTimersByTimeAsync(150)
+      expect(notify).toHaveBeenCalledTimes(1)
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not wait for a page when the browser lane is off', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = vi.fn(async (_intent: NotificationIntent) => ({
+        lane: 'native' as const,
+        delivered: true,
+      }))
+      const reporter = createStartupReporter({
+        ctx: {
+          get: (name: string) =>
+            name === 'pluginManager'
+              ? {
+                  listPlugins: async () => plugins,
+                  listBundles: async () => bundles.filter((b) => b.name !== 'dshmarket'),
+                }
+              : undefined,
+        } as unknown as HostContext,
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 1_000,
+        browserEnabled: () => false,
+        hasPage: () => false,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(20)
+      expect(notify).toHaveBeenCalledTimes(1)
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('startup market wait', () => {
+  it('waits past the page window for the page market check', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = vi.fn(async (_intent: NotificationIntent) => ({
+        lane: 'browser' as const,
+        delivered: true,
+      }))
+      const reporter = createStartupReporter({
+        ctx: {
+          get: (name: string) =>
+            name === 'pluginManager'
+              ? { listPlugins: async () => plugins, listBundles: async () => bundles }
+              : undefined,
+        } as unknown as HostContext,
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        updateWaitMs: 50,
+        marketWaitMs: 500,
+        browserEnabled: () => true,
+        hasPage: () => true,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(notify).not.toHaveBeenCalled()
+      reporter.reportUpdatable(3)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect((notify.mock.calls[0]?.[0] as NotificationIntent | undefined)?.body).toContain(
+        '3个插件可升级',
+      )
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -6,6 +6,27 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+### Added
+
+- `❓ DSH 等待你的回答`: the `user-questions/request` waterfall and `tool/ptc-dispatch` sub-calls announce a prompt. A five-second key scoped by session and text keeps one prompt from announcing twice.
+- `🚫 DSH 操作被自动拒绝`: a rejection within 500 ms of its ask is reported as an automatic denial; a human rejection in the panel is not echoed back.
+- Native notifications render the official DeepSeek whale in brand blue `#4D6BFE` (`assets/deepseek-whale.png`) and request the platform's system notification sound. Browser notifications no longer force `silent`, so the browser lane keeps the system chime.
+- Linux sends the `sound-name` hint and supports non-empty D-Bus hint dictionaries.
+
+### Changed
+
+- Startup brief timing: the loader settle wait is 2 s (was 10 s) and one 2 s deadline covers both the market report and the first page. A report that arrives before the inventory settles is used immediately, a reconnect after load re-reads the market count, and a desktop host waits for the market like a browser host.
+- `⛔ DSH 会话终止` uses a fixed reason vocabulary: `错误（原因）`, `异常中断（原因）`, `异常中断（服务重启）`, `异常中断（分叉时回合未结束）`, `未知错误（原因类型）`; token limits, blocking and aborts keep their own text.
+- The per-kind rows read 审批请求 / 等待回答 / 操作被拒绝. v2 `ask` rows now migrate to `question` instead of `approval-asked`, and `denied` rows migrate to `denied`, so an upgraded profile disables the category it actually turned off.
+- Approval and denial bodies use `[tool]reason` without the full-width parentheses that wrapped the reason.
+- The startup market check starts as early as the page allows (one retry for a route that mounts late). With a page attached, the brief waits for that check (up to 8 s) instead of racing it; a failed check reports `null` so the brief is not delayed, and still only one brief is sent.
+
+### Fixed
+
+- A forked session is no longer reported through its parent: only `header.origin === 'subagent'` climbs `header.parentSession`, so a fork keeps its own title, workspace and deep link.
+- The startup report runs once per page load: the load-time call and the first stream hello share one market read, and only a later reconnect reads the market again.
+- The market read spends one 7 s budget across both attempts, so a retry cannot outlive the host's 8 s window for the count.
+
 ## [3.0.0-rc.1] - 2026-12-06
 
 ### Added

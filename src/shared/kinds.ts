@@ -22,6 +22,8 @@ export const NOTIFICATION_KINDS = [
   'turn-end',
   'terminal',
   'approval-asked',
+  'question',
+  'denied',
   'job-settled',
   'team-task',
   'compaction-end',
@@ -78,17 +80,21 @@ export function isSilenceMode(value: unknown): value is SilenceMode {
   return typeof value === 'string' && (SILENCE_MODES as readonly string[]).includes(value)
 }
 
-/** v2 setting names that map onto a v3 kind with the same meaning. */
+/**
+ * v2 setting names that map onto a v3 kind with the same meaning.
+ *
+ * Only rows whose name changed belong here; a v2 row already spelled like its
+ * v3 kind (`denied`, `schedule`, `startup`) is read by the second pass below.
+ * v2 `ask` was the question prompt, and `denied` the automatic rejection.
+ */
 const LEGACY_KIND_ALIASES: Readonly<Record<string, NotificationKind>> = {
   task: 'turn-end',
-  ask: 'approval-asked',
+  ask: 'question',
   subagent: 'subagent-end',
   goal: 'goal-changed',
   jobs: 'job-settled',
-  schedule: 'schedule',
   team: 'team-task',
   compaction: 'compaction-end',
-  startup: 'startup',
 }
 
 /**

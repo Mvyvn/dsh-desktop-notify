@@ -37,6 +37,11 @@ export interface SessionSource extends SessionFacts {
     event: 'session/event' | 'subagent/end',
     listener: (first: unknown, second?: unknown) => void,
   ): () => void
+  on(
+    event: 'user-questions/request',
+    listener: (request: unknown, next: () => Promise<unknown>) => unknown,
+    options?: boolean | { readonly prepend?: boolean; readonly global?: boolean },
+  ): () => void
   effect(execute: () => unknown, label?: string): () => void
 }
 
@@ -108,11 +113,18 @@ function sessionById(source: SessionFacts | undefined, id: string | null): unkno
   }
 }
 
-/** Walk `header.parentSession` to the top-level session. */
+/**
+ * Walk `header.parentSession` to the session a subagent belongs to.
+ *
+ * Only a subagent is reported through its parent: a fork keeps the lineage id
+ * but is an ordinary session, and its own title and deep link are the right
+ * ones. DSH marks the two cases with `header.origin`.
+ */
 function rootSessionOf(source: SessionFacts | undefined, session: unknown): unknown {
   let current = session
   const seen = new Set<string>()
   for (let depth = 0; depth < 16; depth += 1) {
+    if (stringOf(headerOf(current)?.origin) !== 'subagent') break
     const parentId = stringOf(headerOf(current)?.parentSession)
     if (parentId === null || seen.has(parentId)) break
     const parent = sessionById(source, parentId)
@@ -175,23 +187,136 @@ export function turnEndText(reason: unknown): string {
       return '达到输出 token 上限'
     case 'blocked':
       return '回合被阻塞'
-    case 'crash-orphaned': {
-      const cause = isRecord(reason.reason) ? reason.reason : {}
-      const text =
-        stringOf(cause.message) ??
-        stringOf(cause.code) ??
-        stringOf(reason.reason) ??
-        stringOf(reason.message) ??
-        '进程崩溃'
-      return `异常中断（${text}）`
+    case 'error':
+      return `错误（${failureText(reason)}）`
+    case 'crash-orphaned':
+      return `异常中断（${failureText(reason)}）`
+    case 'interrupted':
+      return '异常中断（服务重启）'
+    case 'forked':
+      return '异常中断（分叉时回合未结束）'
+    default: {
+      const kind = stringOf(reason.kind)
+      return kind === null ? '未知错误' : `未知错误（${kind}）`
     }
-    case 'error': {
-      const error = isRecord(reason.error) ? reason.error : {}
-      const message = stringOf(error.message) ?? stringOf(error.code) ?? '未知错误'
-      return `出错（${message}）`
-    }
-    default:
-      return '本轮回复已结束'
+  }
+}
+
+/** The most specific failure fact a `turn/end` error payload carries. */
+function failureText(reason: Record<string, unknown>): string {
+  const error = isRecord(reason.error) ? reason.error : {}
+  const cause = isRecord(reason.reason) ? reason.reason : {}
+  return (
+    stringOf(error.message) ??
+    stringOf(cause.message) ??
+    stringOf(error.code) ??
+    stringOf(cause.code) ??
+    stringOf(reason.message) ??
+    '未知原因'
+  )
+}
+
+/** A rejection this close to its ask was decided without a human. */
+const AUTO_REJECT_WINDOW_MS = 500
+
+/** The same prompt announced twice within this window is one prompt. */
+const QUESTION_DEDUPE_MS = 5_000
+
+/** The model-facing name of the question tool. */
+const ASK_TOOL = 'ask_user_question'
+
+/** Tool arguments, normalized from the wire's JSON string when needed. */
+function argumentsOf(value: unknown): Record<string, unknown> {
+  if (isRecord(value)) return value
+  if (typeof value !== 'string') return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return isRecord(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** The first question of a `questions` array; the header is not part of it. */
+function firstQuestionWording(value: unknown): string | null {
+  const questions = Array.isArray(value) ? value : []
+  const first = questions[0]
+  return isRecord(first) ? stringOf(first.question) : null
+}
+
+/** One `user-questions/request` waterfall payload as a question notification. */
+export function questionIntentFromRequest(
+  request: unknown,
+  source?: SessionFacts,
+): NotificationEvent | null {
+  if (!isRecord(request)) return null
+  const detail = firstQuestionWording(request.questions)
+  if (detail === null) return null
+  const agent = isRecord(request.agent) ? request.agent : null
+  const session = agent !== null && isRecord(agent.session) ? agent.session : undefined
+  return {
+    ...factsOf(source, session),
+    kind: 'question',
+    detail,
+    variant: 'pending',
+  }
+}
+
+/**
+ * One `tool/ptc-dispatch` event as a question notification.
+ *
+ * A question asked from `run_code` does not reach the waterfall on every DSH
+ * build, so the sub-dispatch log is the second entrance. Null for every other
+ * tool, and for a payload this mapping cannot read.
+ */
+export function questionIntentFromPtc(
+  session: unknown,
+  data: Record<string, unknown>,
+  source?: SessionFacts,
+): NotificationEvent | null {
+  if (stringOf(data.name) !== ASK_TOOL) return null
+  const args = argumentsOf(data.arguments)
+  const detail = firstQuestionWording(args.questions)
+  if (detail === null) return null
+  return {
+    ...factsOf(source, session),
+    kind: 'question',
+    detail,
+    variant: 'pending',
+  }
+}
+
+/** Facts remembered between `approval/asked` and its decision. */
+export interface PendingApproval {
+  readonly tool: string
+  readonly reason: string | null
+  readonly at: number
+}
+
+/**
+ * An `approval/decided` outcome as a rejection notification.
+ *
+ * Only a rejection inside {@link AUTO_REJECT_WINDOW_MS} of the ask is reported:
+ * a slower rejection means a human answered in the panel, and announcing it
+ * would echo the action the user just took.
+ */
+export function deniedIntentFromDecision(
+  session: unknown,
+  data: Record<string, unknown>,
+  pending: Map<string, PendingApproval>,
+  now: number,
+  source?: SessionFacts,
+): NotificationEvent | null {
+  const id = stringOf(data.id)
+  const approval = id === null ? undefined : pending.get(id)
+  if (id !== null) pending.delete(id)
+  if (stringOf(data.outcome) !== 'rejected') return null
+  if (approval === undefined || now - approval.at > AUTO_REJECT_WINDOW_MS) return null
+  return {
+    ...factsOf(source, session),
+    kind: 'denied',
+    detail: `[${approval.tool}]${approval.reason ?? '操作未获批准'}`,
+    variant: 'failure',
   }
 }
 
@@ -212,7 +337,7 @@ export function jobSettledText(data: Record<string, unknown>): string {
 export function approvalText(data: Record<string, unknown>): string {
   const tool = stringOf(data.toolName) ?? '工具'
   const reason = stringOf(data.reason) ?? '等待你的确认'
-  return `[${tool}]（${reason}）`
+  return `[${tool}]${reason}`
 }
 
 /** Task subject only; the title row carries the state, matching v2. */
@@ -320,14 +445,17 @@ export function terminalText(label: string, started: boolean, reason?: string): 
   return started ? `${label}已启动` : `${label}已终止（${reason ?? '已终止'}）`
 }
 
-/** `subName` plus v2's terminal-reason wording. */
-export function subagentText(subName: string, stopReason: string | null): string {
+/**
+ * v2's subagent ending wording, without the child's name: the name moved into
+ * the location prefix, so the body is `workspace/parent/child:reason`.
+ */
+export function subagentText(stopReason: string | null): string {
   const raw = stopReason === null ? '' : stopReason.trim().toLowerCase()
   switch (raw) {
     case '':
-      return `${subName}:未提供终止原因`
+      return '未提供终止原因'
     case 'completed':
-      return `${subName}已完成`
+      return '已完成'
     case 'aborted':
     case 'abort':
     case 'cancelled':
@@ -336,23 +464,23 @@ export function subagentText(subName: string, stopReason: string | null): string
     case 'terminated':
     case 'stopped':
     case 'interrupted':
-      return `${subName}:已终止`
+      return '已终止'
     case 'error':
     case 'failed':
     case 'failure':
-      return `${subName}:出错`
+      return '出错'
     case 'max-tokens':
     case 'max_tokens':
-      return `${subName}:达到 token 上限`
+      return '达到 token 上限'
     case 'refusal':
     case 'refused':
-      return `${subName}:拒绝执行`
+      return '拒绝执行'
     case 'timeout':
     case 'timed-out':
     case 'timed_out':
-      return `${subName}:超时`
+      return '超时'
     default:
-      return `${subName}:终止（${raw}）`
+      return `终止（${raw}）`
   }
 }
 
@@ -387,7 +515,9 @@ export function intentFromSessionEvent(
       if (completed) {
         const output = source?.lastOutput?.(facts.sessionId) ?? null
         detail =
-          output === null ? '任务已完成' : trimTrailingColon(firstParagraph(output)) || '任务已完成'
+          output === null
+            ? '任务已完成'
+            : trimTrailingColon(firstParagraph(plainText(output))) || '任务已完成'
       } else {
         detail = turnEndText(data.reason)
       }
@@ -458,13 +588,16 @@ export function intentFromSubagentEnd(
   const targetId = sessionIdOf(root) ?? parentId ?? childId
   if (targetId === null) return null
   const subName = titleOf(source, child) ?? childId ?? '子代理'
+  const rootTitle = titleOf(source, root)
   const stopReason = stringOf(info.stopReason)
   return {
     kind: 'subagent-end',
     sessionId: targetId,
-    sessionTitle: titleOf(source, root),
+    // The child is part of the location, so one line still answers "who
+    // finished" and "in which session" without repeating the name in the body.
+    sessionTitle: rootTitle === null ? subName : `${rootTitle}/${subName}`,
     workspace: workspaceOf(root) ?? workspaceOf(parent) ?? workspaceOf(child),
-    detail: subagentText(subName, stopReason),
+    detail: subagentText(stopReason),
     variant: stopReason?.toLowerCase() === 'completed' ? 'success' : 'failure',
   }
 }
@@ -494,6 +627,49 @@ export function firstParagraph(text: string): string {
   return trimmed.length === 0 ? text.trim() : trimmed
 }
 
+/**
+ * Strip the Markdown syntax from quoted model text.
+ *
+ * The body is one line in a system notification: headings, list markers,
+ * tables, fences and emphasis markers only make it harder to read there.
+ * Underscores inside words survive, because snake_case identifiers are common
+ * in the quoted output and are not emphasis.
+ */
+export function plainText(text: string): string {
+  return (
+    text
+      .replace(/\r\n?/g, '\n')
+      // Fenced code: keep the code, drop the fence line.
+      .replace(/^\s*```[^\n]*$/gm, '')
+      // Images before links: `![alt](url)` would otherwise keep the `!`.
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      // Headings, blockquotes, list bullets, task boxes and ordered markers.
+      // Every leading match is horizontal whitespace only: `\s` would also
+      // eat the blank line before the marker.
+      .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
+      .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+      .replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/gm, '')
+      .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+      .replace(/^[ \t]*\d{1,3}[.)][ \t]+/gm, '')
+      // Horizontal rules and table separator rows.
+      .replace(/^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, '')
+      .replace(/^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/gm, '')
+      // Table cell borders.
+      .replace(/^[ \t]*\|[ \t]?/gm, '')
+      .replace(/[ \t]?\|[ \t]*$/gm, '')
+      .replace(/[ \t]*\|[ \t]*/g, ' ')
+      // Inline code, bold, italic and strikethrough.
+      .replace(/`+([^`\n]*)`+/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
+      .replace(/~~([^~\n]+)~~/g, '$1')
+      // Escaped punctuation is literal in Markdown.
+      .replace(/\\([\\`*_{}[\]()#+\-.!>])/g, '$1')
+      .trim()
+  )
+}
+
 /** Remove a trailing colon from a quoted first paragraph. */
 function trimTrailingColon(text: string): string {
   return text.replace(/[：:]$/u, '')
@@ -505,7 +681,12 @@ function trimTrailingColon(text: string): string {
  * A failed notification is logged and dropped; it must not break the session
  * event bus for the next event.
  */
-export function startSessions(ctx: SessionSource, notifier: Notifier, logger: LoggerLike): void {
+export function startSessions(
+  ctx: SessionSource,
+  notifier: Notifier,
+  logger: LoggerLike,
+  now: () => number = Date.now,
+): void {
   const outputs = new Map<string, string>()
   const facts: SessionFacts = {
     get(name: string) {
@@ -553,6 +734,30 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
     if (map.size <= 64) return
     const oldest = map.keys().next()
     if (!oldest.done) map.delete(oldest.value)
+  }
+
+  /** Ask facts waiting for their decision, keyed by approval request id. */
+  const pendingApprovals = new Map<string, PendingApproval>()
+  /** Question wording announced recently, keyed by session and text. */
+  const recentQuestions = new Map<string, number>()
+
+  /**
+   * Record this prompt and report whether it was already recorded.
+   *
+   * `true` means an identical prompt was announced inside the dedupe window
+   * and this event must stay silent: one question can arrive through both the
+   * waterfall and the `run_code` dispatch.
+   */
+  const claimQuestion = (intent: NotificationEvent | null): boolean => {
+    if (intent === null || intent.kind !== 'question') return false
+    const timestamp = now()
+    for (const [key, at] of recentQuestions) {
+      if (timestamp - at > QUESTION_DEDUPE_MS) recentQuestions.delete(key)
+    }
+    const key = `${intent.sessionId ?? ''}\u0000${intent.detail ?? ''}`
+    if (recentQuestions.has(key)) return true
+    remember(recentQuestions, key, timestamp)
+    return false
   }
 
   const trackTerminalCall = (data: Record<string, unknown>): void => {
@@ -635,6 +840,26 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
         trackTerminalCall(data)
         return
       }
+      if (event.type === 'approval/asked') {
+        const id = stringOf(data.id)
+        if (id !== null) {
+          remember(pendingApprovals, id, {
+            tool: stringOf(data.toolName) ?? '工具',
+            reason: stringOf(data.reason),
+            at: now(),
+          })
+        }
+      }
+      if (event.type === 'approval/decided') {
+        deliver(deniedIntentFromDecision(session, data, pendingApprovals, now(), facts))
+        return
+      }
+      if (event.type === 'tool/ptc-dispatch') {
+        const question = questionIntentFromPtc(session, data, facts)
+        if (claimQuestion(question)) return
+        deliver(question)
+        return
+      }
       if (event.type === 'tool/result') {
         deliver(terminalIntent(session, data))
         return
@@ -644,9 +869,29 @@ export function startSessions(ctx: SessionSource, notifier: Notifier, logger: Lo
     const offSubagent = ctx.on('subagent/end', (info) => {
       deliver(intentFromSubagentEnd(info, facts))
     })
+    // The waterfall must keep running: this listener announces the prompt and
+    // then hands the request to the page that renders it.
+    // `global` is required: the question waterfall is dispatched with an
+    // agent scope filter, and a root listener is skipped without it. `prepend`
+    // keeps the observation ahead of the answerer that claims the request;
+    // this listener always calls `next()`, so the page still answers.
+    const offQuestions = ctx.on(
+      'user-questions/request',
+      (request, next) => {
+        try {
+          const question = questionIntentFromRequest(request, facts)
+          if (!claimQuestion(question)) deliver(question)
+        } catch {
+          logger.warn({}, 'notification.question-failed')
+        }
+        return next()
+      },
+      { global: true, prepend: true },
+    )
     return () => {
       offSession()
       offSubagent()
+      offQuestions()
     }
   }, 'dsh-desktop-notify: session events')
 }

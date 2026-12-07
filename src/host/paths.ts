@@ -21,3 +21,8 @@ export function packageRootFrom(moduleUrl: string): string {
 export function serviceWorkerPath(root: string): string {
   return join(root, 'lib', 'sw.js')
 }
+
+/** Path of the official-blue whale PNG used as the notification logo. */
+export function notificationIconPath(root: string): string {
+  return join(root, 'assets', 'deepseek-whale.png')
+}

@@ -39,8 +39,16 @@ export interface StartupReporterOptions {
   readonly ctx: HostContext
   readonly notifier: Notifier
   readonly logger: LoggerLike
+  /** How long to wait for the first page. */
   readonly updateWaitMs?: number
+  /** How long a page's market check may take once the page is attached. */
+  readonly marketWaitMs?: number
+  /** Quiet period after the loader settles. */
   readonly settleMs?: number
+  /** Whether the browser lane is on; with it on, wait for a page to open. */
+  readonly browserEnabled?: () => boolean
+  /** Whether at least one page currently holds a stream. */
+  readonly hasPage?: () => boolean
   /** Tests set false so one process can create multiple reporters. */
   readonly once?: boolean
 }
@@ -147,32 +155,35 @@ export function startupBody(summary: StartupSummary, updatable: number | null): 
 /** Build the reporter; it runs once per process unless `once: false`. */
 export function createStartupReporter(options: StartupReporterOptions): StartupReporter {
   const once = options.once !== false
-  const updateWaitMs = options.updateWaitMs ?? 10_000
-  const settleMs = options.settleMs ?? 300
+  const updateWaitMs = options.updateWaitMs ?? 2_000
+  const marketWaitMs = options.marketWaitMs ?? 8_000
+  const settleMs = options.settleMs ?? 100
+  const browserEnabled = options.browserEnabled ?? (() => false)
+  const hasPage = options.hasPage ?? (() => false)
   let started = false
   let sent = false
   let disposed = false
   let summary: StartupSummary | null = null
   let updatable: number | null = null
-  let timer: NodeJS.Timeout | null = null
+  let reported = false
+  let startedAt = 0
+  let pageSeenAt = 0
+  let watch: NodeJS.Timeout | null = null
 
-  const clearTimer = (): void => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
+  const clearWatch = (): void => {
+    if (watch !== null) clearInterval(watch)
+    watch = null
   }
 
   const send = (): void => {
     if (disposed || sent || summary === null) return
     sent = true
-    clearTimer()
-    const body = startupBody(summary, updatable)
+    clearWatch()
     const intent = buildNotification({
       kind: 'startup',
       sessionId: null,
       sessionTitle: null,
-      detail: body,
+      detail: startupBody(summary, updatable),
       target: { kind: 'page', page: 'plugins' },
     })
     void options.notifier.notify(intent).catch((error: unknown) => {
@@ -183,13 +194,46 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
     })
   }
 
+  /** Remember the first page that can run the market check. */
+  const observePage = (): void => {
+    if (pageSeenAt === 0 && hasPage()) pageSeenAt = Date.now()
+  }
+
+  /**
+   * Whether the brief has everything worth waiting for.
+   *
+   * The page is both the browser lane's target and the market's only reader,
+   * so with no page attached there are two reasons to wait for one: showing
+   * the brief in the browser instead of the native fallback, and reading the
+   * count. Once a page is attached, the count gets its own window from that
+   * moment. A page cannot attach after the first window, because the brief is
+   * sent at its deadline, so the market window never runs past
+   * `updateWaitMs + marketWaitMs` from the inventory.
+   */
+  const ready = (): boolean => {
+    if (summary === null) return false
+    const now = Date.now()
+    if (pageSeenAt === 0) {
+      const worthWaiting = browserEnabled() || (summary.marketEnabled && !reported)
+      return !worthWaiting || now >= startedAt + updateWaitMs
+    }
+    if (!summary.marketEnabled || reported) return true
+    return now >= pageSeenAt + marketWaitMs
+  }
+
+  const maybeSend = (): void => {
+    if (disposed || sent) return
+    observePage()
+    if (ready()) send()
+  }
+
   const settle = async (): Promise<void> => {
     const loader = options.ctx.get('loader')
     if (isRecord(loader) && typeof loader.await === 'function') {
       await Promise.race([
         (loader.await as () => Promise<void>)(),
         new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 10_000)
+          const t = setTimeout(resolve, 2_000)
           t.unref?.()
         }),
       ]).catch(() => undefined)
@@ -238,23 +282,30 @@ export function createStartupReporter(options: StartupReporterOptions): StartupR
           return
         }
         options.logger.debug({ ...summary }, 'startup.summary')
-        if (!summary.marketEnabled) {
+        startedAt = Date.now()
+        observePage()
+        if (ready()) {
           send()
           return
         }
-        timer = setTimeout(send, updateWaitMs)
-        timer.unref?.()
+        watch = setInterval(maybeSend, 50)
+        watch.unref?.()
       })()
     },
     reportUpdatable(value) {
+      // The brief is final once sent; a late page report changes nothing.
       if (disposed || sent) return
+      // A null answer means the page finished its check and the market could
+      // not answer; waiting longer cannot improve the brief.
+      reported = true
       updatable =
         typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-      if (summary?.marketEnabled) send()
+      observePage()
+      maybeSend()
     },
     dispose() {
       disposed = true
-      clearTimer()
+      clearWatch()
     },
   }
 }
