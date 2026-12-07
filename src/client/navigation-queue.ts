@@ -38,16 +38,21 @@ export function createNavigationQueue(
   waitMs: number = NAVIGATE_WAIT_MS,
 ): NavigationQueue {
   let parked: Waiter | undefined
+  let closed = false
 
   const dispatch: NavigationQueue['dispatch'] = (target, onOutcome) => {
+    if (closed) {
+      onOutcome?.({ ok: false, reason: 'not-ready' })
+      return
+    }
+    // A new click supersedes anything parked, whether or not it runs now: an
+    // immediate success must not leave an older target to fire later.
+    parked?.settle({ ok: false, reason: 'not-ready' })
     const immediate = openTarget(ctx, target)
     if (immediate.ok || immediate.reason !== 'not-ready') {
       onOutcome?.(immediate)
       return
     }
-    // The user clicked again: the newer target wins and the older attempt is
-    // reported, not left pending forever.
-    parked?.settle({ ok: false, reason: 'not-ready' })
     let done = false
     let off: (() => void) | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -74,6 +79,7 @@ export function createNavigationQueue(
   return {
     dispatch,
     dispose: () => {
+      closed = true
       parked?.settle({ ok: false, reason: 'not-ready' })
     },
   }

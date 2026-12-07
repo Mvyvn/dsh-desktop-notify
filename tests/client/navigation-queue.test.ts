@@ -79,6 +79,29 @@ describe('createNavigationQueue', () => {
     expect(test.listeners()).toBe(0)
   })
 
+  it('settles the parked target when a later click resolves immediately', () => {
+    const test = harness(false)
+    const outcomes: NavigateOutcome[] = []
+    const queue = createNavigationQueue(test.ctx)
+    queue.dispatch({ kind: 'session', sessionId: 'old' }, (outcome) => outcomes.push(outcome))
+    queue.dispatch({ kind: 'none' }, (outcome) => outcomes.push(outcome))
+    expect(outcomes).toEqual([{ ok: false, reason: 'not-ready' }, { ok: true }])
+    expect(test.listeners()).toBe(0)
+    // The superseded target must not run when the service event arrives.
+    test.emit('uiWorkspace')
+    expect(test.workspace.openSession).not.toHaveBeenCalled()
+  })
+
+  it('refuses to park anything after dispose', () => {
+    const test = harness(false)
+    const outcomes: NavigateOutcome[] = []
+    const queue = createNavigationQueue(test.ctx)
+    queue.dispose()
+    queue.dispatch(target, (outcome) => outcomes.push(outcome))
+    expect(outcomes).toEqual([{ ok: false, reason: 'not-ready' }])
+    expect(test.listeners()).toBe(0)
+  })
+
   it('expires a wait that never sees the service', async () => {
     const test = harness(false)
     const outcomes: NavigateOutcome[] = []

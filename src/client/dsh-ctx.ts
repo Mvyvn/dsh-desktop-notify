@@ -16,9 +16,18 @@ export interface SnapshotStore<T> {
   subscribe(listener: () => void): () => void
 }
 
+/** The session list snapshot; newer DSH builds project retention onto each row. */
+export interface SessionListStateLike {
+  readonly ids: readonly string[]
+  /** `ids` rows by id; `retainedBy` is absent when the row has no owner. */
+  readonly byId?: Readonly<
+    Record<string, { readonly retainedBy?: Readonly<Record<string, number>> } | undefined>
+  >
+}
+
 /** The session list and retention facts used to find the session on screen. */
 export interface SessionsLike {
-  readonly list: SnapshotStore<{ readonly ids: readonly string[] }>
+  readonly list: SnapshotStore<SessionListStateLike>
   retainInfo(id: string): SnapshotStore<{ readonly retainedBy?: Readonly<Record<string, number>> }>
 }
 
