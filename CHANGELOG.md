@@ -6,6 +6,22 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+### Changed
+
+- OS entrance tokens are single-use: `/click`, `/activate` and the native activation callback share one `jti` reservation, and a replay returns 409 `token-reused`. A click that reached nothing returns its reservation so a retry still works.
+- Windows toast shows run through a bounded pool (3 concurrent, 8 queued, 5 s wait). An overloaded show reports `toast-overloaded`, and a failed registry registration is not retried for 30 s.
+- Deep links that arrive before `uiWorkspace` exists share one parked waiter: the newest target replaces the older, the wait expires after 15 s, and disposal removes the listener.
+- `powershell.exe` and `reg.exe` are addressed by their `%SystemRoot%` paths instead of `PATH`.
+- The public `desktopNotify` limits (160/400 code points) and the internal protocol limits (200/500) are documented as separate layers; neither applies to the other.
+
+### Fixed
+
+- A web deep link is based on the captured root-token URL only after the host answers that exchange below 400. A forged `?token=` can no longer replace the authenticated entry URL.
+- The token key file is opened with `O_NOFOLLOW` and checked by descriptor: a symlink, a multiply linked file, a foreign owner or an over-permissive mode is repaired or replaced instead of trusted.
+- A Firefox profile directory linked outside the Firefox root is no longer a write target, and the restart helper closes only windows owned by a running `firefox.exe`.
+- A huge or sparse `sessionId` array stops being walked once the visit budget is spent instead of iterating every element.
+- The SSE keepalive is skipped while the socket is under backpressure, so a blocked page cannot have a delivery evicted by a ping.
+
 ## [3.0.0-rc.2] - 2026-12-08
 
 ### Added

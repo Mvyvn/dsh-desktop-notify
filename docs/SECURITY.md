@@ -21,8 +21,8 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 | 入口           | 凭据               | 能做什么                             |
 | -------------- | ------------------ | ------------------------------------ |
 | DSH 页面       | DSH Peer（Cookie） | 上报页面状态、接收投递、回报点击结果 |
-| 系统通知点击   | HMAC 能力令牌      | 对单个目标触发一次激活               |
-| 本机协议转发器 | HMAC 能力令牌      | 提交一次激活；只访问回环地址         |
+| 系统通知点击   | HMAC 能力令牌（一次性） | 对单个目标触发一次激活               |
+| 本机协议转发器 | HMAC 能力令牌（一次性） | 提交一次激活；只访问回环地址         |
 | DSH 宿主       | 进程内上下文       | 订阅事件、注册路由、写账本           |
 | 其它 DSH 插件  | 进程内 Cordis 服务 | 经 `desktopNotify` 推送；受 API 开关约束 |
 
@@ -32,15 +32,29 @@ https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
 
 - 每条路由显式声明 `anonymous`、`required` 或 `deny`；未知路径拒绝。
 - OS 入口使用 HMAC-SHA256 令牌：`ddn1.<payload>.<signature>`。payload 绑定目标、受众（origin）、过期时间与随机 id；签名使用常量时间比较。
-- 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。
+- 令牌一次性：`/click`、`/activate` 与原生激活共用一个 `jti` 账本，激活前占用，重放返回 409 `token-reused`。没有产生效果的尝试（页面刚断开、打开失败）归还预留，重试语义不变。
+- 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时用 `O_NOFOLLOW` 打开并按描述符校验：只接受普通文件、单一硬链接、当前用户所有；宽松权限用 `fchmod` 收敛，符号链接、他人属主或异常文件被替换而不是信任。状态目录同样收敛到 0700。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
 - `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
-- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。
+- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有宿主以 2xx/3xx 结束该响应才提升为入口基址，401 或中断的连接不生效。
+
+### 回环 URL 中的令牌
+
+- OS 通知的点击地址是 `http://127.0.0.1:<port>/dnotify/click?t=<令牌>`。令牌只在这种情况下进入 URL 查询串，不出现在通知正文、页面文本或账本中。
+- 令牌有效期 24 小时，且只能使用一次；第二次请求返回 409 `token-reused`。响应带 `cache-control: no-store` 与 `referrer-policy: no-referrer`。
+- 插件日志按敏感字段名与 `ddn1.` 前缀脱敏；宿主或中间代理自身的访问日志不在插件控制范围内，需要关闭 URL 记录时在宿主侧处理。
+
+### 本机文件与进程边界
+
+- 令牌密钥、状态目录与 Firefox profile 的写入都先确认目标身份；路径解析与权限检查见上。
+- 重启 Firefox 时只关闭“进程名为 firefox、可执行文件是绝对路径下仍存在的 firefox.exe”的窗口，并用同一份 exe 启动；窗口类名本身不作为身份证明。
+- `powershell.exe` 与 `reg.exe` 使用 `%SystemRoot%` 下的绝对路径，不经过 `PATH` 查找。
+- Windows Toast 展示经过并发上限（3 并发、8 排队、5 秒等待）；注册失败后 30 秒内不重试，避免循环调用放大为进程风暴。
 
 ## 输入与输出
 
 - 请求体、令牌 payload、SSE 消息由 zod schema 校验；非法输入返回 problem+json，不进入执行路径。
-- 长度限制在 shared 契约中定义：标题 200 码点、正文 500 码点、session id 200 字符、URL 2048 字符。
+- 长度限制分两层：公开 `desktopNotify` API 按标题 160、正文 400 个 Unicode 码点截断；内部协议与 DSH 事件投递使用 shared 契约的 200/500 码点（`LIMITS.titleCodePoints`/`LIMITS.bodyCodePoints`）。两组数字服务于不同层，不能互相代入；session id 200 字符、URL 2048 字符对两层都适用。
 - 外部 URL 只接受 `http:`/`https:`；拒绝 `javascript:`、`data:`、`file:` 与空主机。
 - Toast XML、HTML、JSON、D-Bus 与日志分别编码；用户文本不进入命令、脚本或 HTML 模板。
 - 启动外部程序使用参数数组，不经过 shell。

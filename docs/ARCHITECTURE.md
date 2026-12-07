@@ -71,13 +71,13 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 
 ## 点击与鉴权
 
-- `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众与过期时间。
-- `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。`set` 写入 `false`，`revert` 写回 `true`。该行只在 Firefox on Windows 显示，且只对与宿主同机的请求可写：非回环来源或带 `X-Forwarded-For` 的请求按远程处理，不写宿主文件、不重启宿主 Firefox。Windows 上枚举全部可见的 Firefox 顶层窗口并逐个投递 `WM_CLOSE`，等待这些窗口所属进程退出后用同一 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；任一窗口拒绝关闭或进程仍在时报告失败，不强杀。其它平台不扫描 profile。`user.js` 不存在时创建，profile 目录不存在时不猜路径；超过读取上限、符号链接或不可读时拒绝写入，符号链接的目标仍会被读取用于显示当前值。
+- `/dnotify/click` 与 `/dnotify/activate` 是 OS 入口，使用 HMAC 能力令牌：`ddn1.<payload>.<signature>`，绑定目标、受众、过期时间与随机 `jti`。令牌一次性：激活前占用 `jti`，第二次请求返回 409 `token-reused`；没有产生效果的尝试（页面刚断开、打开失败）归还预留，允许重试。
+- `/dnotify/firefox-pref` 是 owner-only 数据路由：客户端只发送 `status`/`set`/`revert`（可带 `restart` 与同源 `reopenUrl`），宿主只扫描默认的 Firefox profile 并在 `user.js` 里维护一个带标记的 `user_pref` 块；不接受客户端路径，不修改其它行。`set` 写入 `false`，`revert` 写回 `true`。该行只在 Firefox on Windows 显示，且只对与宿主同机的请求可写：非回环来源或带 `X-Forwarded-For` 的请求按远程处理，不写宿主文件、不重启宿主 Firefox。profile 目录先解析真实路径，再与解析后的 Firefox 根比较；指向根外的 junction 或符号链接不成为写入目标。Windows 上枚举全部可见的 Firefox 顶层窗口，只保留“进程名为 firefox、可执行文件是绝对路径下仍存在的 firefox.exe”的窗口，逐个投递 `WM_CLOSE`；等待这些窗口所属进程退出后用同一份 exe 与 profile 重启，并用 `-new-tab` 打开校验过同源的 `reopenUrl`；任一窗口拒绝关闭或进程仍在时报告失败，不强杀。其它平台不扫描 profile。`user.js` 不存在时创建，profile 目录不存在时不猜路径；超过读取上限、符号链接或不可读时拒绝写入，符号链接的目标仍会被读取用于显示当前值。
 - `/dnotify/startup-report` 接收页面从 dshmarket 读到并校验过的可升级数，host 只把它并入启动简报。页面是唯一的触发器，因此页面一加载就发起检查；页面侧的两次尝试共享 7 秒预算，重试一次以覆盖市场路由晚挂载。清单结算后先等第一个页面（浏览器通道需要页面显示简报，可升级数也需要页面读取，因此最多 2 秒），页面出现后再等这次检查（从页面连上起最多 8 秒），检查失败时页面回报 null 让简报立即发出；没有页面时 2 秒后直接发出。等待由页面连接事件与市场回报驱动，截止时间各用一个可取消的单次定时器，不轮询。页面在清单结算前就上报时，清单就绪后立即发送。页面加载时的上报与首个 SSE hello 共用一次请求，只有加载之后的重新连接才会再读一次市场。
 - 页面 presence 上报 `permission` 与 `browserReady`；Web 端只在 `granted` 且 `browserReady !== false` 的页面上选择浏览器通知 lane，否则回退原生；Desktop 页面级通知只要求页面仍有 SSE 连接，权限由页面在显示时处理。只有宿主能确认的本地 Firefox profile 仍需要兼容性偏好时，才关闭浏览器开关；远程浏览器、未找到 profile 或 `user.js` 不可读只显示提示，不冒充“已确认”。权限未授权时主状态显示“权限不足，禁用浏览器通知”，Firefox 的具体状态见兼容性行。
 - 数据路由要求 DSH Peer，并校验自定义请求头与同源来源。
-- 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。
-- Web 无页面点击必须先取得 DSH 的已认证入口，再附加目标深链；没有入口时降级并记录。
+- 令牌密钥只存在宿主状态目录，权限 0600；不写入日志、通知或账本。读取时用 `O_NOFOLLOW` 打开并按描述符校验：只接受普通文件、单一硬链接、当前用户所有；宽松权限用 `fchmod` 收敛，不符合的文件被替换而不是信任。
+- Web 无页面点击必须先取得 DSH 的已认证入口，再附加目标深链；没有入口时降级并记录。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不算凭据：只有宿主以 2xx/3xx 结束该响应才提升为入口基址，401 或中断的连接不生效。
 
 协议细节在实现阶段进入 `src/shared` 与路由测试，本文只固定边界。
 
@@ -110,6 +110,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 7. 日志与账本不包含令牌、Cookie 或通知正文。
 8. 桌面端不注册 Service Worker；DSH Desktop 的页面级通知与 Windows `dsh://open` Toast 投递尚未真机验证：Linux D-Bus 的 `ActionInvoked` 直接回调宿主，Windows Toast 的 `/click` 在桌面端返回 `desktop-unsupported`。
 9. 对外 API 只经 `notifier.enqueue` 投递，不新增第二条通道或重试路径。
+10. OS 入口令牌一次性；重放不产生第二次激活。Windows Toast 的 helper 进程有并发与排队上限。
 
 ## 规模与预算
 
@@ -124,6 +125,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 | 浏览器点击到会话切换 | p99 < 1s |
 | 宿主常驻内存 | < 30MB |
 | 每页面 SSE 队列 | ≤16 条 |
+| 同时运行的 Toast helper | 3 并发，8 排队，等待上限 5s |
 | 点击账本 | 5 × 1MB 轮转 |
 | 启动自检 | < 50ms |
 
@@ -142,6 +144,7 @@ Firefox on Windows 的点击投递与前台权互斥：`alerts.useSystemBackend.
 | 令牌密钥不可写 | 重启后旧通知点击失效 | 临时密钥启动并标 degraded；不阻断新通知 |
 | SSE 队列满 | 丢失最旧一条 | 有界队列与 `dropped` 计数 |
 | 多实例 DSH | 点在旧实例的通知 | 令牌绑定 audience；不匹配返回 403 `token-invalid` |
+| 重复点击同一通知 | 第二次点击返回 409 `token-reused` | 首次点击已经执行；未产生效果的尝试会归还令牌 |
 | DSH 鉴权/路由变更 | 入口 401/404 | 启动自检与兼容矩阵；失败时禁用插件而不是半死 |
 | `settings-plugins` 内置页没有客户端入口 | 点击目标不可用 | 返回 `no-page-api`；`page:plugins` 走 `pluginNavigation.openList()`，不猜测 DOM，不静默跳到别的页面 |
 
