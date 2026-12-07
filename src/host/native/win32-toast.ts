@@ -539,10 +539,16 @@ class Win32ToastBackend implements NotificationBackend {
    * Remove this app's toasts from the notification center.
    *
    * The host calls it on a normal shutdown; an abnormal termination leaves the
-   * OS history untouched because this process no longer runs.
+   * OS history untouched because this process no longer runs. The call is
+   * terminal: it refuses waiting shows, aborts running ones, and closes the
+   * pool, so nothing can reach the history after it.
    */
   async clearHistory(): Promise<boolean> {
     if (this.disposed || this.platform !== 'win32') return false
+    // Nothing may be showing or waiting while the history is cleared: a toast
+    // that landed after `History.Clear` would survive the shutdown it was
+    // meant to be removed by.
+    await this.stopShowing()
     // No toast of this process reached the history, so there is nothing to
     // remove and no reason to start a helper.
     if (!this.shownAny) return true
@@ -561,13 +567,16 @@ class Win32ToastBackend implements NotificationBackend {
     return this.disposing
   }
 
-  private async disposeOnce(): Promise<void> {
-    this.disposed = true
-    // Waiting shows are refused first: a slot that frees after this point must
-    // not start a helper the process is about to abandon.
+  /** Refuse waiting shows, abort running ones, and wait for them to settle. */
+  private async stopShowing(): Promise<void> {
     this.pool.close()
     for (const controller of this.active) controller.abort()
     await Promise.all([...this.pending])
+  }
+
+  private async disposeOnce(): Promise<void> {
+    this.disposed = true
+    await this.stopShowing()
     await this.removeHelper()
   }
 

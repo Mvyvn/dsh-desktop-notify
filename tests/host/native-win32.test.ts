@@ -470,11 +470,58 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
+  it('stops an in-flight toast before clearing the history', async () => {
+    const os = createFakeOs()
+    const order: string[] = []
+    let toastCalls = 0
+    let secondStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+    const runner: Win32ProcessRunner = {
+      run(request, signal) {
+        if (request.args[0] === 'add' || request.args[0] === 'query') {
+          return os.runner.run(request, signal)
+        }
+        if (request.args.includes('-Clear')) {
+          order.push('clear')
+          return Promise.resolve({ kind: 'ok', code: 0, stdout: 'cleared' })
+        }
+        toastCalls += 1
+        if (toastCalls === 1) return Promise.resolve({ kind: 'ok', code: 0, stdout: 'shown' })
+        order.push('second-start')
+        secondStarted()
+        return new Promise<ProcessOutcome>((resolve) => {
+          const aborted = (): void => {
+            order.push('second-aborted')
+            resolve({ kind: 'cancelled', code: null, stdout: '' })
+          }
+          if (signal.aborted) aborted()
+          else signal.addEventListener('abort', aborted, { once: true })
+        })
+      },
+    }
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: runner })
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    const second = backend.show(item())
+    await started
+    await expect(backend.clearHistory?.()).resolves.toBe(true)
+    await expect(second).resolves.toEqual({ ok: false, reason: 'toast-cancelled' })
+    expect(order).toEqual(['second-start', 'second-aborted', 'clear'])
+    await backend.dispose()
+  })
+
   it('clears the toast history only after a toast of this process', async () => {
+    // The no-toast case is checked on its own backend: clearing stops shows,
+    // because the host only clears while it is shutting down.
+    const empty = createFakeOs()
+    const idle = createWin32ToastBackend({ platform: 'win32', processes: empty.runner })
+    await expect(idle.clearHistory?.()).resolves.toBe(true)
+    expect(toastRequests(empty.requests)).toHaveLength(0)
+    await idle.dispose()
+
     const os = createFakeOs()
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
-    await expect(backend.clearHistory?.()).resolves.toBe(true)
-    expect(toastRequests(os.requests)).toHaveLength(0)
     await expect(backend.show(item())).resolves.toEqual({ ok: true })
     await expect(backend.clearHistory?.()).resolves.toBe(true)
     const clear = toastRequests(os.requests).find((request) => request.args.includes('-Clear'))
