@@ -20,9 +20,22 @@ import {
   type NotificationEvent,
   type NotificationKind,
   type NotificationVariant,
+  truncateCodePoints,
 } from '../domain/notification.ts'
+import { LIMITS } from '../shared/contract.ts'
 import type { LoggerLike } from './dsh.ts'
 import type { Notifier } from './notifier.ts'
+
+/**
+ * Bound one event string before it is retained in a table or used as a map key.
+ *
+ * The visible body is truncated to the same limit later, so trimming here does
+ * not change what the user reads; it keeps a multi-megabyte tool payload from
+ * staying resident until its dedupe entry expires.
+ */
+function boundedText(value: string, max: number = LIMITS.bodyCodePoints): string {
+  return value.length <= max ? value : truncateCodePoints(value, max)
+}
 
 /** Optional host services the wording reads; all may be absent. */
 export interface SessionFacts {
@@ -241,7 +254,8 @@ function argumentsOf(value: unknown): Record<string, unknown> {
 function firstQuestionWording(value: unknown): string | null {
   const questions = Array.isArray(value) ? value : []
   const first = questions[0]
-  return isRecord(first) ? stringOf(first.question) : null
+  const text = isRecord(first) ? stringOf(first.question) : null
+  return text === null ? null : boundedText(text)
 }
 
 /** One `user-questions/request` waterfall payload as a question notification. */
@@ -793,8 +807,8 @@ export function startSessions(
     }
     remember(terminalCalls, callId, {
       kind: name === 'terminal_open' ? 'open' : 'close',
-      ...(stringOf(args.name) === null ? {} : { name: stringOf(args.name) as string }),
-      ...(stringOf(args.type) === null ? {} : { type: stringOf(args.type) as string }),
+      ...(stringOf(args.name) === null ? {} : { name: boundedText(stringOf(args.name) as string) }),
+      ...(stringOf(args.type) === null ? {} : { type: boundedText(stringOf(args.type) as string) }),
       ...(stringOf(args.sessionId) === null
         ? {}
         : { sessionId: stringOf(args.sessionId) as string }),
@@ -819,7 +833,7 @@ export function startSessions(
       const parsed = parseTerminalOpen(text)
       const terminalId = parsed?.sessionId ?? call.sessionId ?? null
       if (terminalId === null) return null
-      const label = parsed?.name ?? call.name ?? terminalId
+      const label = boundedText(parsed?.name ?? call.name ?? terminalId)
       remember(terminalLabels, terminalId, label)
       return {
         ...factsOf(facts, session),
@@ -831,10 +845,11 @@ export function startSessions(
 
     const parsed = text === null ? null : parseTerminalClose(text)
     const terminalId = parsed?.sessionId ?? call.sessionId ?? null
-    const label =
+    const label = boundedText(
       terminalId === null
         ? (call.name ?? '持久终端')
-        : (terminalLabels.get(terminalId) ?? call.name ?? terminalId)
+        : (terminalLabels.get(terminalId) ?? call.name ?? terminalId),
+    )
     if (terminalId !== null) terminalLabels.delete(terminalId)
     const reason = failed ? '出错' : (parsed?.reason ?? '已终止')
     return {
@@ -860,9 +875,10 @@ export function startSessions(
       if (event.type === 'approval/asked') {
         const id = stringOf(data.id)
         if (id !== null) {
+          const reason = stringOf(data.reason)
           remember(pendingApprovals, id, {
             tool: stringOf(data.toolName) ?? '工具',
-            reason: stringOf(data.reason),
+            reason: reason === null ? null : boundedText(reason),
             at: now(),
           })
         }

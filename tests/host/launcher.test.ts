@@ -5,6 +5,7 @@ import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLauncher, isLaunchableUrl, type SpawnLike } from '../../src/host/launcher.ts'
+import { windowsRundll32Path } from '../../src/host/native/system-paths.ts'
 
 class FakeChild extends EventEmitter {
   readonly kill = vi.fn()
@@ -49,7 +50,7 @@ describe('createLauncher', () => {
     const launcher = createLauncher({ platform: 'win32', spawn })
     await expect(launcher.open('https://example.com/a')).resolves.toEqual({ ok: true })
     expect(spawn).toHaveBeenCalledWith(
-      'rundll32.exe',
+      windowsRundll32Path(),
       ['url.dll,FileProtocolHandler', 'https://example.com/a'],
       { stdio: 'ignore', windowsHide: true },
     )

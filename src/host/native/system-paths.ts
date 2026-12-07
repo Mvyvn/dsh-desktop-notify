@@ -30,3 +30,9 @@ export function windowsRegPath(): string {
   const root = systemRoot()
   return root === undefined ? 'reg.exe' : join(root, 'System32', 'reg.exe')
 }
+
+/** `rundll32.exe` under the system directory; it is the Windows URL launcher. */
+export function windowsRundll32Path(): string {
+  const root = systemRoot()
+  return root === undefined ? 'rundll32.exe' : join(root, 'System32', 'rundll32.exe')
+}

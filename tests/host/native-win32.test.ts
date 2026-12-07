@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { NotificationItem } from '../../src/host/native/backend.ts'
+import { windowsPowerShellPath } from '../../src/host/native/system-paths.ts'
 import {
   buildToastXml,
   createWin32ToastBackend,
@@ -243,8 +244,8 @@ describe('registry plan', () => {
 
   it('builds the fixed protocol command', () => {
     expect(protocolCommand(scriptPath)).toBe(
-      'powershell -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass ' +
-        `-File "${scriptPath}" "%1"`,
+      `"${windowsPowerShellPath()}" -NoProfile -NonInteractive -WindowStyle Hidden ` +
+        `-ExecutionPolicy Bypass -File "${scriptPath}" "%1"`,
     )
   })
 

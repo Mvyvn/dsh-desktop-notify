@@ -510,6 +510,15 @@ describe('question intent', () => {
     ).toMatchObject({ kind: 'question', detail: '现在发布吗？', sessionId: 'session-1' })
   })
 
+  it('bounds a question before it is retained for dedupe', () => {
+    const intent = questionIntentFromRequest(
+      { agent: { session }, questions: [{ question: '😀'.repeat(2_000) }] },
+      facts,
+    )
+    expect(intent).not.toBeNull()
+    expect(Array.from(intent?.detail ?? '')).toHaveLength(500)
+  })
+
   it('reads a run_code sub-dispatch payload with JSON arguments', () => {
     expect(
       questionIntentFromPtc(

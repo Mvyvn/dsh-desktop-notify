@@ -11,6 +11,7 @@
  */
 
 import { type ChildProcess, spawn } from 'node:child_process'
+import { windowsRundll32Path } from './native/system-paths.ts'
 
 /** Result of one launch attempt. */
 export type LaunchResult =
@@ -44,7 +45,9 @@ function commandFor(
 ): { command: string; args: readonly string[] } | null {
   switch (platform) {
     case 'win32':
-      return { command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler'] }
+      // The system launcher is addressed absolutely so a `rundll32.exe` earlier
+      // in `PATH` cannot be started instead.
+      return { command: windowsRundll32Path(), args: ['url.dll,FileProtocolHandler'] }
     case 'linux':
       return { command: 'xdg-open', args: [] }
     case 'darwin':

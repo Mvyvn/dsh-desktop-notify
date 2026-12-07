@@ -317,7 +317,11 @@ export function toastTag(rawTag: string, deliveryId: string): string {
 export function protocolCommand(scriptPath: string): string | null {
   if (scriptPath.length === 0 || scriptPath.length > 1024) return null
   if (hasUnsafeCommandPathCharacter(scriptPath)) return null
-  return `powershell -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" "%1"`
+  // The shell launches this value when the protocol fires, so the interpreter
+  // is addressed by its system path instead of being resolved through PATH.
+  const shell = windowsPowerShellPath()
+  if (hasUnsafeCommandPathCharacter(shell)) return null
+  return `"${shell}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}" "%1"`
 }
 
 function hasUnsafeCommandPathCharacter(value: string): boolean {
