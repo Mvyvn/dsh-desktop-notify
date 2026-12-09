@@ -37,7 +37,7 @@ import {
 import { ensureStyles } from './styles.ts'
 
 /** The bundle key used by the Plugin Manager page. */
-const PACKAGE_NAME = '@mvyvn/dsh-desktop-notify'
+const PACKAGE_NAME = '@yunaxis/dsh-desktop-notify'
 
 /** Config namespaces to try, most specific first. */
 const CONFIG_IDS = ['include:desktop-notify', 'desktop-notify', PACKAGE_NAME] as const

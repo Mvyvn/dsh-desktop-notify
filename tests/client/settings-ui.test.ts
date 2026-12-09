@@ -56,7 +56,7 @@ describe('settings page registration', () => {
     expect(test.registered).toEqual([
       {
         name: 'plugins.bundle.config',
-        key: '@mvyvn/dsh-desktop-notify',
+        key: '@yunaxis/dsh-desktop-notify',
         locale: 'dsh-desktop-notify',
       },
     ])
