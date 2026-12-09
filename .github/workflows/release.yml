@@ -32,7 +32,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          npm pack
+          # `verify` already built `lib/`; `--ignore-scripts` keeps `npm pack`
+          # from re-running `prepare` and rebuilding what was just verified.
+          npm pack --ignore-scripts
           asset=$(ls -1t ./*.tgz | head -n 1)
           tar -tzf "$asset" | grep -qx 'package/lib/index.js'
           tar -tzf "$asset" | grep -qx 'package/lib/client.js'
