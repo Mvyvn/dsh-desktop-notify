@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [3.0.0-rc.5] - 2026-12-09
+
 ### Changed
 
 - Background-job notifications (`job-settled`) now start disabled, with the "any DSH page focused" silence mode; every other kind still starts enabled with session silence.
