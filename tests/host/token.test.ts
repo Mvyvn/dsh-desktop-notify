@@ -10,6 +10,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rm,
   stat,
   symlink,
   writeFile,
@@ -185,6 +186,51 @@ describe('single-use tokens', () => {
     expect(tokens.consume(raw).ok).toBe(true)
     const replay = tokens.consume(raw)
     expect(replay).toMatchObject({ ok: false, reason: 'token-reused' })
+  })
+
+  it('refuses a replay after a restart when the journal survives', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ddn-consumed-'))
+    try {
+      const consumedPath = join(directory, 'consumed.jsonl')
+      const before = createTokenService({
+        secret: SECRET,
+        audience: AUDIENCE,
+        now: () => NOW,
+        random: deterministicRandom,
+        consumedPath,
+      })
+      const raw = before.issue(targets[1] as ClickTarget)
+      expect(before.consume(raw).ok).toBe(true)
+      const after = createTokenService({
+        secret: SECRET,
+        audience: AUDIENCE,
+        now: () => NOW,
+        random: deterministicRandom,
+        consumedPath,
+      })
+      expect(after.consume(raw)).toMatchObject({ ok: false, reason: 'token-reused' })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when the reservation journal is unusable', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ddn-consumed-'))
+    try {
+      const consumedPath = join(directory, 'consumed.jsonl')
+      await writeFile(consumedPath, 'not-json\n')
+      const tokens = createTokenService({
+        secret: SECRET,
+        audience: AUDIENCE,
+        now: () => NOW,
+        random: deterministicRandom,
+        consumedPath,
+      })
+      const raw = tokens.issue(targets[1] as ClickTarget)
+      expect(tokens.consume(raw)).toMatchObject({ ok: false, reason: 'token-store-failed' })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('keeps verification stateless', () => {

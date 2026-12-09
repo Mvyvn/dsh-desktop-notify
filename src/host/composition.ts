@@ -24,6 +24,7 @@ import { PLUGIN_VERSION } from '../shared/version.ts'
 import { type Activator, createActivator } from './activator.ts'
 import { createNotifyApi } from './api.ts'
 import type { PluginConfig } from './config.ts'
+import { consumedLogPath } from './consumed-store.ts'
 import { currentRuntime, runtimeFromProfile } from './desktop.ts'
 import type { EntryUrl, HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
@@ -99,10 +100,18 @@ function resolveDshVersion(ctx: HostContext): string {
  * A token service whose audience resolves on first use: the webserver origin
  * is unavailable until the listener binds, while route registration is sync.
  */
-function lazyTokenService(secret: Uint8Array, origin: () => string): TokenService {
+function lazyTokenService(
+  secret: Uint8Array,
+  origin: () => string,
+  consumedPath: string | undefined,
+): TokenService {
   let inner: TokenService | undefined
   const current = (): TokenService => {
-    inner ??= createTokenService({ secret, audience: origin() })
+    inner ??= createTokenService({
+      secret,
+      audience: origin(),
+      ...(consumedPath === undefined ? {} : { consumedPath }),
+    })
     return inner
   }
   return {
@@ -143,7 +152,14 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   )
 
   const secretResult = await loadOrCreateSecret(tokenKeyPath(resolveHome(ctx)))
-  const token = lazyTokenService(secretResult.secret, () => ctx.webServer.getOrigin())
+  // A degraded key lives only in memory, so every token from before this
+  // process already fails after a restart; a memory-only journal is then
+  // equivalent. With a durable key the reservations must be durable too.
+  const token = lazyTokenService(
+    secretResult.secret,
+    () => ctx.webServer.getOrigin(),
+    secretResult.degraded ? undefined : consumedLogPath(resolveHome(ctx)),
+  )
   const registry = new PageRegistry({ now })
   const hub = new SseHub({ now })
   const metrics = new Metrics()

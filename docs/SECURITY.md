@@ -32,7 +32,7 @@ https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 
 - 每条路由显式声明 `anonymous`、`required` 或 `deny`；未知路径拒绝。
 - OS 入口使用 HMAC-SHA256 令牌：`ddn1.<payload>.<signature>`。payload 绑定目标、受众（origin）、过期时间与随机 id；签名使用常量时间比较。
-- 令牌一次性：`/click`、`/activate` 与原生激活共用一个 `jti` 账本，激活前占用，重放返回 409 `token-reused`。没有产生效果的尝试（页面刚断开、打开失败）归还预留，重试语义不变。
+- 令牌一次性：`/click`、`/activate` 与原生激活共用一个 `jti` 账本，激活前占用，重放返回 409 `token-reused`。没有产生效果的尝试（页面刚断开、打开失败）归还预留，重试语义不变。预留追加写入 `$DSH_HOME/state/dsh-desktop-notify/consumed.jsonl`（0600，写入后 fsync）并在启动时重放，所以重启前用过的令牌在重启后仍被拒绝；重放时清理过期记录，崩溃留下的半行记录被丢弃。有效预留达到 4096 条，或日志不可读、不可写、含损坏的完整行时按 fail-closed 返回 503 `token-store-unavailable`，不淘汰仍有效的记录；恢复方式是修复或删除该日志后重启，删除等于放弃跨重启的重放保护。
 - 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时先 `lstat` 拒绝符号链接（含 Windows 重解析点），再按描述符校验设备/文件标识与单一硬链接；POSIX 上还要求当前用户所有、权限 0600（宽松时 `fchmod` 收敛），Windows 上由状态目录 ACL 承担属主隔离。不符合的文件被替换而不是信任。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
 - `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
@@ -42,7 +42,8 @@ https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 
 - OS 通知的点击地址是 `http://127.0.0.1:<port>/dnotify/click?t=<令牌>`。令牌只在这种情况下进入 URL 查询串，不出现在通知正文、页面文本或账本中。
 - 令牌有效期 24 小时，且只能使用一次；第二次请求返回 409 `token-reused`。响应带 `cache-control: no-store` 与 `referrer-policy: no-referrer`。
-- 插件日志按敏感字段名与 `ddn1.` 前缀脱敏；宿主或中间代理自身的访问日志不在插件控制范围内，需要关闭 URL 记录时在宿主侧处理。
+- 插件日志按敏感字段名与 `ddn1.` 前缀脱敏；宿主或中间代理自身的访问日志不在插件控制范围内，需要关闭 URL 记录时在宿主侧处理。代码审查确认：插件自身的日志字段只有事件名、错误名、页面 id、计数与原因，不记录请求 URL、查询串或令牌；点击账本只记录 clickId、入口、结果、目标类型与页面 id。
+- `/click` 与 `/activate` 的 302 目标只包含 DSH 入口 URL 与 `#dsh-notify=` 片段，不携带插件自己的能力令牌。
 
 ### 本机文件与进程边界
 

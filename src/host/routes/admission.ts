@@ -34,6 +34,15 @@ export function rejectToken(
     sendProblem(res, 'token-reused', '该通知已经打开过，令牌只能使用一次。', instance)
     return
   }
+  if (verification.reason === 'token-store-failed') {
+    sendProblem(
+      res,
+      'token-store-unavailable',
+      '点击记录暂不可用，未执行任何操作，请稍后重试。',
+      instance,
+    )
+    return
+  }
   sendProblem(res, 'token-invalid', '通知令牌无效。', instance)
 }
 

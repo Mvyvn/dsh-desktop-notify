@@ -321,6 +321,7 @@ export const PROBLEM_CODES = {
   'token-invalid': { status: 403, title: 'Notification token invalid' },
   'token-expired': { status: 410, title: 'Notification token expired' },
   'token-reused': { status: 409, title: 'Notification token already used' },
+  'token-store-unavailable': { status: 503, title: 'Notification token store unavailable' },
   'origin-mismatch': { status: 403, title: 'Cross-origin request rejected' },
   'client-header-required': { status: 403, title: 'Client header required' },
   'body-invalid': { status: 400, title: 'Request body invalid' },

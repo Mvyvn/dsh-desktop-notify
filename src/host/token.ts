@@ -12,7 +12,10 @@
  * A verified token is also single-use: `consume()` reserves its `jti` before
  * the click runs, so a repeated URL cannot activate twice. `release()` returns
  * a reservation when the attempt produced no effect, which keeps "click again"
- * working after a transient failure without reopening a completed click.
+ * working after a transient failure without reopening a completed click. The
+ * reservation journal persists next to the key, so a token consumed before a
+ * restart is still refused afterwards; a journal that cannot be read or
+ * written refuses the click instead of reopening that window.
  *
  * The key lives under `$DSH_HOME/state/dsh-desktop-notify/token.key`, created
  * once with mode 0600. Reading an existing key proves that it is a regular
@@ -28,6 +31,7 @@ import { chmod, link, lstat, mkdir, open, rename, stat, unlink, writeFile } from
 import { dirname, join } from 'node:path'
 import { LIMITS } from '../shared/contract.ts'
 import { type ClickTarget, decodeTarget, encodeTarget, type TargetKind } from '../shared/target.ts'
+import { ConsumedStore } from './consumed-store.ts'
 
 /** Failure codes a verifier can report. */
 export type TokenVerifyFailure =
@@ -35,6 +39,7 @@ export type TokenVerifyFailure =
   | 'token-expired'
   | 'target-invalid'
   | 'token-reused'
+  | 'token-store-failed'
 
 /** Payload carried by a token. */
 export interface TokenClaims {
@@ -82,6 +87,10 @@ export interface TokenServiceOptions {
   readonly ttlMs?: number
   readonly now?: () => number
   readonly random?: (bytes: number) => Uint8Array
+  /** Journal for consumed ids; omitted keeps reservations in memory only. */
+  readonly consumedPath?: string
+  /** Test seam: lower the fail-closed reservation bound. */
+  readonly maxReserved?: number
 }
 
 const VERSION = 'ddn1'
@@ -90,10 +99,6 @@ const SIGNATURE_BYTES = 32
 const JTI_BYTES = 8
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
 const TOKEN_PARTS = 3
-/** How many reserved tokens are remembered at once; older ones are evicted. */
-const MAX_RESERVED = 4096
-/** Reservations are pruned on use at most this often. */
-const PRUNE_INTERVAL_MS = 60_000
 
 /** Join the harness home and this plugin's state directory. */
 export function tokenKeyPath(home: string): string {
@@ -138,53 +143,6 @@ function decodePayload(encoded: string): TokenClaims | null {
 }
 
 /**
- * Reservations of consumed `jti` values.
- *
- * The map is bounded and pruned: entries carry the token's own expiry, so a
- * pruned reservation is one whose token can no longer verify anyway. A burst
- * past the bound evicts the oldest reservation first; the oldest 24-hour token
- * is also the least likely to be presented again.
- */
-class ConsumedTokens {
-  private readonly entries = new Map<string, number>()
-  private nextPruneAt = 0
-
-  has(jti: string): boolean {
-    return this.entries.has(jti)
-  }
-
-  reserve(jti: string, expiresAtMs: number, nowMs: number): void {
-    // Prune on a cadence, not on every reservation: resetting the deadline on
-    // each call would keep a busy process from ever reclaiming expired entries.
-    if (this.nextPruneAt === 0 || nowMs >= this.nextPruneAt) {
-      this.prune(nowMs)
-      this.nextPruneAt = nowMs + PRUNE_INTERVAL_MS
-    }
-    if (this.entries.size >= MAX_RESERVED) this.prune(nowMs)
-    while (this.entries.size >= MAX_RESERVED) {
-      const oldest = this.entries.keys().next().value
-      if (oldest === undefined) break
-      this.entries.delete(oldest)
-    }
-    this.entries.set(jti, expiresAtMs)
-  }
-
-  release(jti: string): void {
-    this.entries.delete(jti)
-  }
-
-  get size(): number {
-    return this.entries.size
-  }
-
-  private prune(nowMs: number): void {
-    for (const [jti, expiresAtMs] of this.entries) {
-      if (expiresAtMs <= nowMs) this.entries.delete(jti)
-    }
-  }
-}
-
-/**
  * Build a token service.
  *
  * `audience` must be the current instance origin, for example
@@ -197,7 +155,11 @@ export function createTokenService(options: TokenServiceOptions): TokenService {
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS
   const now = options.now ?? Date.now
   const random = options.random ?? ((bytes: number) => randomBytes(bytes))
-  const consumed = new ConsumedTokens()
+  const consumed = new ConsumedStore({
+    ...(options.consumedPath === undefined ? {} : { path: options.consumedPath }),
+    ...(options.maxReserved === undefined ? {} : { maxEntries: options.maxReserved }),
+    now,
+  })
 
   const verifyToken = (raw: string, nowMs: number): TokenVerification => {
     if (typeof raw !== 'string' || raw.length > LIMITS.tokenBytes) {
@@ -263,7 +225,8 @@ export function createTokenService(options: TokenServiceOptions): TokenService {
       if (!verified.ok) return verified
       const jti = verified.claims.jti
       if (consumed.has(jti)) return { ok: false, reason: 'token-reused', jti }
-      consumed.reserve(jti, verified.claims.exp * 1000, nowMs)
+      const outcome = consumed.reserve(jti, verified.claims.exp * 1000, nowMs)
+      if (outcome !== 'reserved') return { ok: false, reason: 'token-store-failed', jti }
       return verified
     },
 
