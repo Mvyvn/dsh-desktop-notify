@@ -54,15 +54,34 @@ export interface KindSetting {
   readonly silence: SilenceMode
 }
 
+/** Default behavior of one kind before any profile setting exists. */
+const KIND_DEFAULTS: Readonly<
+  Record<NotificationKind, { readonly enabled: boolean; readonly silence: SilenceMode }>
+> = {
+  startup: { enabled: true, silence: 'never' },
+  'turn-end': { enabled: true, silence: 'session' },
+  terminal: { enabled: true, silence: 'session' },
+  'approval-asked': { enabled: true, silence: 'session' },
+  question: { enabled: true, silence: 'session' },
+  denied: { enabled: true, silence: 'session' },
+  // Background jobs are the noisiest kind and are opt-in; when enabled they
+  // stay quiet while any DSH page is focused, not only the job's own session.
+  'job-settled': { enabled: false, silence: 'tab' },
+  'team-task': { enabled: true, silence: 'session' },
+  'compaction-end': { enabled: true, silence: 'session' },
+  'subagent-end': { enabled: true, silence: 'session' },
+  'goal-changed': { enabled: true, silence: 'session' },
+  schedule: { enabled: true, silence: 'session' },
+}
+
 /**
- * The behavior before per-kind settings existed: every kind is on, and the
- * global silence policy decides whether a focused session or tab suppresses
- * it. Unknown rows in an old profile are ignored rather than trusted.
+ * The behavior before per-kind settings existed, except background jobs: a
+ * fresh profile starts with that one quiet. Unknown rows in an old profile are
+ * ignored rather than trusted.
  */
 export const DEFAULT_KIND_SETTINGS: readonly KindSetting[] = NOTIFICATION_KINDS.map((kind) => ({
   kind,
-  enabled: true,
-  silence: kind === 'startup' ? 'never' : 'session',
+  ...KIND_DEFAULTS[kind],
 }))
 
 /** Kinds whose silence policy is fixed: they have no session/tab to watch. */
@@ -100,8 +119,8 @@ const LEGACY_KIND_ALIASES: Readonly<Record<string, NotificationKind>> = {
 /**
  * Normalize an accepted `types` value into exactly one row per known kind.
  *
- * A missing row falls back to enabled with `fallbackSilence`; a malformed row
- * is skipped instead of failing the whole plugin, because a settings file is
+ * A missing row falls back to that kind's default; a malformed row is skipped
+ * instead of failing the whole plugin, because a settings file is
  * user-editable and one typo must not silence every notification. v2 rows
  * whose meaning survived are carried over, so upgrading does not silently
  * re-enable the kinds the user had switched off.
@@ -112,9 +131,10 @@ export function normalizeKindSettings(
 ): readonly KindSetting[] {
   const byKind = new Map<NotificationKind, KindSetting>()
   for (const kind of NOTIFICATION_KINDS) {
+    const fallback = KIND_DEFAULTS[kind]
     byKind.set(kind, {
       kind,
-      enabled: true,
+      enabled: fallback.enabled,
       silence: isFixedNeverSilence(kind) ? 'never' : fallbackSilence,
     })
   }
@@ -123,7 +143,7 @@ export function normalizeKindSettings(
   const apply = (kind: NotificationKind, record: Record<string, unknown>): void => {
     byKind.set(kind, {
       kind,
-      enabled: typeof record.enabled === 'boolean' ? record.enabled : true,
+      enabled: typeof record.enabled === 'boolean' ? record.enabled : KIND_DEFAULTS[kind].enabled,
       silence: isFixedNeverSilence(kind)
         ? 'never'
         : isSilenceMode(record.silence)
@@ -147,7 +167,7 @@ export function normalizeKindSettings(
   return [...byKind.values()]
 }
 
-/** Read one kind's setting, falling back to "on, inherit the default". */
+/** Read one kind's setting, falling back to that kind's default. */
 export function kindSettingOf(
   settings: readonly KindSetting[],
   kind: NotificationKind,
@@ -159,7 +179,7 @@ export function kindSettingOf(
   }
   return {
     kind,
-    enabled: true,
+    enabled: KIND_DEFAULTS[kind].enabled,
     silence: isFixedNeverSilence(kind) ? 'never' : fallbackSilence,
   }
 }

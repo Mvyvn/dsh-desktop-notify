@@ -69,16 +69,16 @@ describe('settings page registration', () => {
 
   it('patches one kind without mutating or dropping the others', () => {
     const before = normalizeKindSettings(undefined)
-    const after = applyKindPatch(before, 'job-settled', { enabled: false, silence: 'tab' })
+    const after = applyKindPatch(before, 'turn-end', { enabled: false, silence: 'tab' })
     expect(after).toHaveLength(before.length)
-    expect(after.find((row) => row.kind === 'job-settled')).toEqual({
-      kind: 'job-settled',
+    expect(after.find((row) => row.kind === 'turn-end')).toEqual({
+      kind: 'turn-end',
       enabled: false,
       silence: 'tab',
     })
-    expect(before.find((row) => row.kind === 'job-settled')?.enabled).toBe(true)
-    expect(after.find((row) => row.kind === 'turn-end')).toEqual(
-      before.find((row) => row.kind === 'turn-end'),
+    expect(before.find((row) => row.kind === 'turn-end')?.enabled).toBe(true)
+    expect(after.find((row) => row.kind === 'job-settled')).toEqual(
+      before.find((row) => row.kind === 'job-settled'),
     )
   })
 })

@@ -8,6 +8,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ### Changed
 
+- Background-job notifications (`job-settled`) now start disabled, with the "any DSH page focused" silence mode; every other kind still starts enabled with session silence.
 - The package name is now `@yunaxis/dsh-desktop-notify`. `@mvyvn/dsh-desktop-notify` was never published to npm; an installed copy under the old name has to be removed before installing the new one, because two plugins that both provide `desktopNotify` cannot run in one profile.
 
 ### Fixed

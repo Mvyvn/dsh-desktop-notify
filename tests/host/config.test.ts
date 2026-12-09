@@ -57,7 +57,7 @@ describe('live plugin config', () => {
     })
     expect(kindSettingOf(config.kindSettings, 'job-settled')).toEqual({
       kind: 'job-settled',
-      enabled: true,
+      enabled: false,
       silence: 'never',
     })
   })
