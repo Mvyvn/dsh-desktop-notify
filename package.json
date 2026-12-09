@@ -58,6 +58,10 @@
     "苏拾柒 <seventeen_su@proton.me> (https://github.com/seventeen-su)"
   ],
   "license": "GPL-3.0-or-later",
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
+  },
   "homepage": "https://github.com/YunAxis/dsh-desktop-notify",
   "repository": {
     "type": "git",

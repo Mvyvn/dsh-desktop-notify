@@ -163,6 +163,14 @@ npm run verify
 - 注释只保留四类：类型系统表达不了的不变量、反直觉取舍、外部系统的怪癖、安全/法律边界。删除复述名称、变更叙事、注释掉的旧代码与无主 TODO。
 - 代码注释使用英文；面向用户的文档与界面文案使用中文（本地化文件除外）。
 
+## 发布
+
+1. `npm run verify` 退出码 0。
+2. 版本号提交为 `chore(release): <version>`，`package.json`、`package-lock.json` 与 `src/shared/version.ts` 同步；`npm pack --dry-run` 确认 `package/lib/` 在包内。
+3. 推送 tag（`v<version>`）；`Release` 工作流在 tag 上执行 `verify`，打包并把 `dsh-desktop-notify-<version>.tgz` 附加到该 Release。
+4. 发布 GitHub Release 后执行 `npm publish`（启用 2FA 时加 `--otp <code>`）；`publishConfig` 固定 public 访问与 `latest` 标签，不需要再传 `--access` 或 `--tag`。
+5. npm 包与 Release 附件来自同一份预构建产物，安装时不执行本仓库的 `prepare`。
+
 ## Git 与提交
 
 - 分支前缀限定 `feat/`、`fix/`、`docs/`、`refactor/`、`chore/`；分支名描述工作内容。初始化分支 `refactor/v3-rewrite` 是一次性例外，后续分支不重复版本号命名。

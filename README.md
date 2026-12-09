@@ -32,12 +32,13 @@ DDN 为 DSH 会话事件推送桌面通知，并附带快捷跳转和聚焦静�
 
 在 DSH 插件页中添加插件：
 
+- **npm**：`@yunaxis/dsh-desktop-notify`
 - **GitHub**：`https://github.com/YunAxis/dsh-desktop-notify`
 
-或使用dsh-market安装，
+或使用 dsh-market 安装。
 
+npm 包与 Release 附件都是预构建产物，安装时不执行构建脚本。
 GitHub 源安装会执行本仓库的 `prepare`，pnpm 默认拦截构建脚本可能导致安装失败，须允许执行自动化构建脚本。
-Release 附件中的 `dsh-desktop-notify-<版本>.tgz` 是预构建包，安装时不执行构建脚本。
 
 ## 配置和诊断
 

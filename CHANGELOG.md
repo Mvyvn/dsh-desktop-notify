@@ -8,6 +8,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ### Changed
 
+- The package is published to npm as `@yunaxis/dsh-desktop-notify` with `publishConfig.access` set to public and `publishConfig.tag` set to latest. The npm package and the Release tarball are prebuilt, so neither runs the repository's `prepare`.
 - The package name is now `@yunaxis/dsh-desktop-notify`. `@mvyvn/dsh-desktop-notify` was never published to npm; an installed copy under the old name has to be removed before installing the new one, because two plugins that both provide `desktopNotify` cannot run in one profile.
 
 ### Fixed
