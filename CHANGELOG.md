@@ -6,6 +6,10 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+### Changed
+
+- The package name is now `@yunaxis/dsh-desktop-notify`. `@mvyvn/dsh-desktop-notify` was never published to npm; an installed copy under the old name has to be removed before installing the new one, because two plugins that both provide `desktopNotify` cannot run in one profile.
+
 ### Fixed
 
 - Repository links in `package.json`, the README, `COPYRIGHT`, the security report URL and the problem-type base still named the previous account; they now point at `YunAxis/dsh-desktop-notify`.

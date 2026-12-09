@@ -1,5 +1,5 @@
 - insert:
     - id: desktop-notify
-      name: "@mvyvn/dsh-desktop-notify"
+      name: "@yunaxis/dsh-desktop-notify"
       config:
         debug: false
