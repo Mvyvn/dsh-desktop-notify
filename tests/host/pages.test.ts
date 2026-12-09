@@ -141,12 +141,26 @@ describe('PageRegistry', () => {
     expect(registry.deliveryPages()[0]?.attentionMs).toBe(BASE)
   })
 
-  it('treats a first-report beat as both presence and attention', () => {
+  it('keeps a first-report beat out of attention', () => {
     const times = clock()
     const registry = new PageRegistry({ now: times.now })
     registry.report(pageA, report(1, { beat: true }))
     expect(registry.get(pageA)?.lastSeenMs).toBe(BASE)
-    expect(registry.get(pageA)?.attentionMs).toBe(BASE)
+    expect(registry.get(pageA)?.attentionMs).toBeNull()
+    // Only a real report opens the silence window.
+    times.advance(1_000)
+    registry.report(pageA, report(2))
+    expect(registry.get(pageA)?.attentionMs).toBe(times.now())
+  })
+
+  it('does not grant attention when the stream arrives before the report', () => {
+    const times = clock()
+    const registry = new PageRegistry({ now: times.now })
+    registry.attach(pageA)
+    expect(registry.get(pageA)?.attentionMs).toBeNull()
+    times.advance(1_000)
+    registry.report(pageA, report(1))
+    expect(registry.get(pageA)?.attentionMs).toBe(times.now())
   })
 
   it('remembers whether a page ever held a stream', () => {

@@ -36,8 +36,8 @@ export interface PageState {
   readonly permission: PagePermission
   readonly browserReady: boolean
   readonly lastSeenMs: number
-  /** Last user-driven report; a liveness beat does not move it. */
-  readonly attentionMs: number
+  /** Last user-driven report; `null` until one arrives. A beat never moves it. */
+  readonly attentionMs: number | null
   readonly streams: number
   /** Whether this page ever held a delivery stream. */
   readonly hasStreamed: boolean
@@ -54,7 +54,7 @@ interface MutablePage {
   permission: PagePermission
   browserReady: boolean
   lastSeenMs: number
-  attentionMs: number
+  attentionMs: number | null
   streams: number
   hasStreamed: boolean
 }
@@ -110,7 +110,9 @@ export class PageRegistry {
         permission: update.permission ?? 'granted',
         browserReady: update.browserReady ?? true,
         lastSeenMs: timestamp,
-        attentionMs: timestamp,
+        // A first report that is only a liveness beat proves the page is
+        // alive, not that someone looked at it.
+        attentionMs: update.beat === true ? null : timestamp,
         streams: 0,
         hasStreamed: false,
       })
@@ -154,7 +156,9 @@ export class PageRegistry {
       permission: 'unsupported',
       browserReady: false,
       lastSeenMs: timestamp,
-      attentionMs: timestamp,
+      // A stream alone says nothing about user attention; the first real
+      // report fills this in.
+      attentionMs: null,
       streams: 1,
       hasStreamed: true,
     })

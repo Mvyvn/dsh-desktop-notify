@@ -20,8 +20,11 @@ export interface DeliveryPage {
   readonly focused: boolean
   readonly sessionId: string | null
   readonly lastSeenMs: number
-  /** Last user-driven report; falls back to `lastSeenMs` when absent. */
-  readonly attentionMs?: number
+  /**
+   * Last user-driven report. `undefined` is an older page snapshot and falls
+   * back to `lastSeenMs`; `null` means no attention report has arrived yet.
+   */
+  readonly attentionMs?: number | null
   readonly streams: number
   /** Missing means an older page report; treat it as browser-capable. */
   readonly permission?: PagePermission
@@ -48,7 +51,11 @@ export function isDeliverable(page: DeliveryPage, now: number): boolean {
 
 /** Whether a page is fresh enough to make a silence decision. */
 export function isFresh(page: DeliveryPage, now: number): boolean {
-  return page.streams > 0 && ageMs(page.attentionMs ?? page.lastSeenMs, now) <= LIMITS.pageFreshMs
+  if (page.streams <= 0) return false
+  // Missing attention is an older snapshot; it never means "the user just
+  // looked". A null attention is a page known not to have reported one yet.
+  const attention = page.attentionMs === undefined ? page.lastSeenMs : page.attentionMs
+  return attention !== null && ageMs(attention, now) <= LIMITS.pageFreshMs
 }
 
 function isBetter(candidate: DeliveryPage, current: DeliveryPage): boolean {
