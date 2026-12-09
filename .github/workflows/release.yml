@@ -28,3 +28,17 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --title "DDN $TAG" --generate-notes
           fi
+      - name: Pack the built plugin
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          npm pack
+          asset=$(ls -1t ./*.tgz | head -n 1)
+          tar -tzf "$asset" | grep -qx 'package/lib/index.js'
+          tar -tzf "$asset" | grep -qx 'package/lib/client.js'
+          mv "$asset" "dsh-desktop-notify-${TAG#v}.tgz"
+      - name: Attach the built plugin to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" "dsh-desktop-notify-${TAG#v}.tgz" --clobber

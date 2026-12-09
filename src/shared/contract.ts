@@ -337,7 +337,7 @@ export const PROBLEM_CODES = {
 export type ProblemCode = keyof typeof PROBLEM_CODES
 
 /** Base URL used by RFC 9457 `type` values. */
-export const PROBLEM_BASE = 'https://github.com/Mvyvn/dsh-desktop-notify/problems/'
+export const PROBLEM_BASE = 'https://github.com/YunAxis/dsh-desktop-notify/problems/'
 
 /** RFC 9457 problem body. */
 export interface Problem {
