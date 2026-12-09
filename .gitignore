@@ -4,6 +4,7 @@ lib/
 dist/
 coverage/
 *.tsbuildinfo
+*.tgz
 
 # Runtime data and logs
 *.log

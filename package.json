@@ -58,13 +58,13 @@
     "苏拾柒 <seventeen_su@proton.me> (https://github.com/seventeen-su)"
   ],
   "license": "GPL-3.0-or-later",
-  "homepage": "https://github.com/Mvyvn/dsh-desktop-notify",
+  "homepage": "https://github.com/YunAxis/dsh-desktop-notify",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mvyvn/dsh-desktop-notify.git"
+    "url": "git+https://github.com/YunAxis/dsh-desktop-notify.git"
   },
   "bugs": {
-    "url": "https://github.com/Mvyvn/dsh-desktop-notify/issues"
+    "url": "https://github.com/YunAxis/dsh-desktop-notify/issues"
   },
   "keywords": [
     "dsh",

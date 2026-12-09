@@ -9,7 +9,7 @@
 未修复的漏洞不公开披露。使用 GitHub Security Advisories 私密报告：
 
 ```text
-https://github.com/Mvyvn/dsh-desktop-notify/security/advisories/new
+https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 ```
 
 报告包含：受影响版本、复现步骤、影响范围、是否需要本机访问权限，以及期望的披露时间。报告中不放入真实凭据、生产数据或他人隐私数据。
