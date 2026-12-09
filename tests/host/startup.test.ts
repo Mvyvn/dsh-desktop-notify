@@ -310,6 +310,39 @@ describe('startup page wait', () => {
     }
   })
 
+  it('waits five seconds for a page by default', async () => {
+    vi.useFakeTimers()
+    try {
+      const notify = vi.fn(async (_intent: NotificationIntent) => ({
+        lane: 'native' as const,
+        delivered: true,
+      }))
+      const reporter = createStartupReporter({
+        ctx: {
+          get: (name: string) =>
+            name === 'pluginManager'
+              ? { listPlugins: async () => plugins, listBundles: async () => bundles }
+              : undefined,
+        } as unknown as HostContext,
+        notifier: { notify } as unknown as Notifier,
+        logger,
+        once: false,
+        settleMs: 0,
+        browserEnabled: () => true,
+        hasPage: () => false,
+      })
+      reporter.start()
+      await vi.advanceTimersByTimeAsync(1)
+      await vi.advanceTimersByTimeAsync(4_900)
+      expect(notify).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(notify).toHaveBeenCalledTimes(1)
+      reporter.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('measures the market window from the page attach', async () => {
     vi.useFakeTimers()
     try {

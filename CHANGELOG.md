@@ -14,6 +14,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 - Repository links in `package.json`, the README, `COPYRIGHT`, the security report URL and the problem-type base still named the previous account; they now point at `YunAxis/dsh-desktop-notify`.
 - The release workflow published notes but attached no installable artifact, so an entry that cannot rely on a build-time install had nothing to point at. The workflow now packs the built plugin, checks that the tarball carries `lib/index.js` and `lib/client.js`, and attaches `dsh-desktop-notify-<version>.tgz` to the tag's release; `*.tgz` is ignored so a local `npm pack` never lands in a commit.
+- A native click that found no captured DSH entry URL redirected the OS-opened tab to the bare origin; a browser without a session cookie then landed on the host's `unauthorized` page. A deep link now asks the host to collect entry URLs again when none was captured (a plugin reload, for example), and keeps the bare-origin fallback only when no provider answers.
+- The startup brief waited two seconds for the first page, so a page reconnecting after a host restart could miss the browser lane and the brief fell back to a native notification. The page wait is now five seconds.
 
 ## [3.0.0-rc.4] - 2026-12-08
 

@@ -178,4 +178,42 @@ describe('EntryUrlCapture', () => {
     ])
     expect(capture.available).toBe(false)
   })
+
+  it('asks the host for an entry when the startup announcement was missed', () => {
+    let asked = 0
+    const capture = new EntryUrlCapture(
+      () => origin,
+      () => {
+        asked += 1
+        return [{ label: 'dsh web', url: `${origin}/?token=collected`, open: true }]
+      },
+    )
+    expect(capture.available).toBe(false)
+    expect(capture.deepLink({ kind: 'none' })).toBe(
+      `${origin}/?token=collected#${DEEP_LINK_KEY}=none`,
+    )
+    // The collected credential is kept: a second link does not ask again.
+    capture.deepLink({ kind: 'none' })
+    expect(asked).toBe(1)
+  })
+
+  it('keeps the bare origin when the provider has nothing usable', () => {
+    const capture = new EntryUrlCapture(
+      () => origin,
+      () => [{ label: 'foreign', url: 'http://127.0.0.1:3999/?token=other', open: true }],
+    )
+    expect(capture.deepLink({ kind: 'page', page: 'plugins' })).toBe(
+      `${origin}/#${DEEP_LINK_KEY}=page%3Aplugins`,
+    )
+  })
+
+  it('keeps the bare origin when the collection fails', () => {
+    const capture = new EntryUrlCapture(
+      () => origin,
+      () => {
+        throw new Error('no listeners')
+      },
+    )
+    expect(capture.deepLink({ kind: 'none' })).toBe(`${origin}/#${DEEP_LINK_KEY}=none`)
+  })
 })

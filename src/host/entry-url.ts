@@ -68,10 +68,16 @@ export class EntryUrlCapture {
   /** Candidates seen on the wire whose responses have not finished yet. */
   private readonly pending = new Set<string>()
   private readonly origin: () => string
+  private readonly collect: (() => readonly EntryUrl[]) | undefined
 
-  /** @param origin - current server origin; may throw before the listener binds. */
-  constructor(origin: () => string) {
+  /**
+   * @param origin - current server origin; may throw before the listener binds.
+   * @param collect - asks the host to collect entry URLs again; used when this
+   * capture holds none because the startup announcement was missed.
+   */
+  constructor(origin: () => string, collect?: () => readonly EntryUrl[]) {
     this.origin = origin
+    this.collect = collect
   }
 
   /** Keep the first same-origin entry published for this server. */
@@ -167,8 +173,32 @@ export class EntryUrlCapture {
     return this.captured !== undefined
   }
 
+  /**
+   * Ask the host for a current entry URL when this capture holds none.
+   *
+   * A plugin that activated after the web app announced its entry URL — a
+   * reload, for example — never heard the event, so every deep link would fall
+   * back to the bare origin and a browser without a session cookie would land
+   * on the host's unauthorized page. Emitting the same collection event asks
+   * the providers again; only the first usable same-origin entry is adopted,
+   * and a provider failure leaves the bare-origin fallback in place.
+   */
+  private refresh(): void {
+    if (this.captured !== undefined || this.collect === undefined) return
+    let base: string
+    let entries: readonly EntryUrl[]
+    try {
+      base = `${this.origin()}/`
+      entries = this.collect()
+    } catch {
+      return
+    }
+    this.capture(base, entries)
+  }
+
   /** Build a deep link with the target attached. */
   deepLink(target: ClickTarget): string {
+    this.refresh()
     const base = this.captured ?? `${this.origin()}/`
     return buildDeepLink(base, target)
   }

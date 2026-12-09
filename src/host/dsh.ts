@@ -93,6 +93,13 @@ export interface HostContext {
   ): () => void
   /** Register a Cordis service; the returned disposer withdraws it. */
   provide?(name: string, value: unknown): (() => void) | undefined
+  /**
+   * Emit a collection event on the web server's scope. The web app uses the
+   * same event to collect entry URLs, so a plugin that activated after the
+   * startup announcement can ask for a current credential instead of holding a
+   * stale one or falling back to an unauthenticated origin.
+   */
+  emit?(event: 'webserver/entry-url', baseUrl: string, entries: EntryUrl[]): void
   get(name: string): unknown
 }
 
@@ -153,12 +160,25 @@ export function asHostContext(value: unknown): HostContext {
             service,
           )
       : undefined
+  const emit =
+    typeof value.emit === 'function'
+      ? (event: 'webserver/entry-url', baseUrl: string, entries: EntryUrl[]): void => {
+          ;(value.emit as (subject: unknown, event: string, ...args: unknown[]) => void).call(
+            value,
+            webServer,
+            event,
+            baseUrl,
+            entries,
+          )
+        }
+      : undefined
   return {
     webServer: webServer as unknown as WebServerLike,
     logger: loggerOf(value.logger),
     effect: (value.effect as HostContext['effect']).bind(value),
     on: (value.on as HostContext['on']).bind(value),
     ...(provide === undefined ? {} : { provide }),
+    ...(emit === undefined ? {} : { emit }),
     get: (value.get as HostContext['get']).bind(value),
   }
 }

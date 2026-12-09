@@ -157,7 +157,7 @@ export function startupBody(summary: StartupSummary, updatable: number | null): 
 /** Build the reporter; it runs once per process unless `once: false`. */
 export function createStartupReporter(options: StartupReporterOptions): StartupReporter {
   const once = options.once !== false
-  const updateWaitMs = options.updateWaitMs ?? 2_000
+  const updateWaitMs = options.updateWaitMs ?? 5_000
   const marketWaitMs = options.marketWaitMs ?? 8_000
   const settleMs = options.settleMs ?? 100
   const browserEnabled = options.browserEnabled ?? (() => false)

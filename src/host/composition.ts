@@ -25,7 +25,7 @@ import { type Activator, createActivator } from './activator.ts'
 import { createNotifyApi } from './api.ts'
 import type { PluginConfig } from './config.ts'
 import { currentRuntime, runtimeFromProfile } from './desktop.ts'
-import type { HostContext, LoggerLike } from './dsh.ts'
+import type { EntryUrl, HostContext, LoggerLike } from './dsh.ts'
 import { EntryUrlCapture } from './entry-url.ts'
 import { createFirefoxPrefManager } from './firefox-pref.ts'
 import { createLauncher } from './launcher.ts'
@@ -147,7 +147,17 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
   const registry = new PageRegistry({ now })
   const hub = new SseHub({ now })
   const metrics = new Metrics()
-  const entry = new EntryUrlCapture(() => ctx.webServer.getOrigin())
+  const entry = new EntryUrlCapture(
+    () => ctx.webServer.getOrigin(),
+    () => {
+      // Ask the providers again when the startup announcement was missed (a
+      // plugin reload, for example): the token provider answers with a URL
+      // carrying this process's launch token.
+      const entries: EntryUrl[] = []
+      ctx.emit?.('webserver/entry-url', `${ctx.webServer.getOrigin()}/`, entries)
+      return entries
+    },
+  )
   const profileRuntime = runtimeFromProfile(ctx.get('profileContext'))
   const runtime = (): Runtime => profileRuntime ?? currentRuntime(registry)
   const launcher = createLauncher()
