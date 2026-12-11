@@ -109,21 +109,24 @@ describe('SseHub', () => {
     expect(second.chunks.some((frame) => frame.includes('event: bye'))).toBe(true)
   })
 
-  it('buffers bounded frames under backpressure and drops the oldest', () => {
+  it('buffers bounded frames under backpressure and refuses the overflow', () => {
     const hub = new SseHub({ pingMs: 60_000, queueDepth: 2 })
     const res = response()
     res.shouldBlock = true
     hub.open(pageId, res)
     expect(hub.send(pageId, delivery(1))).toBe(true)
     expect(hub.send(pageId, delivery(2))).toBe(true)
-    expect(hub.send(pageId, delivery(3))).toBe(true)
+    // The frame that would overflow the queue is refused, so the caller can
+    // count it as a dropped delivery instead of losing a queued one quietly.
+    expect(hub.send(pageId, delivery(3))).toBe(false)
     expect(hub.dropped).toBe(1)
+    expect(hub.deliverySeq).toBe(2)
     res.shouldBlock = false
     res.emit('drain')
     const delivered = res.chunks.filter((frame) => frame.includes('event: deliver'))
     expect(delivered).toHaveLength(2)
-    expect(dataOf(delivered[0] as string)).toEqual(delivery(2))
-    expect(dataOf(delivered[1] as string)).toEqual(delivery(3))
+    expect(dataOf(delivered[0] as string)).toEqual(delivery(1))
+    expect(dataOf(delivered[1] as string)).toEqual(delivery(2))
     hub.closeAll('shutdown')
   })
 
