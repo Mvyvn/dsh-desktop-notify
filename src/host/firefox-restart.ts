@@ -52,6 +52,10 @@ interface ScriptResult {
 
 export const WINDOWS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+# Only windows started with this profile (or without a -profile argument, which
+# means the default profile) are closed; windows of another profile stay open.
+$targetProfile = '__DDN_PROFILE__'
+$targetTrimmed = $targetProfile.TrimEnd([char]92)
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -107,6 +111,19 @@ foreach ($window in $windows) {
     if (-not [System.IO.Path]::IsPathRooted($path)) { continue }
     if ([System.IO.Path]::GetFileName($path) -ne 'firefox.exe') { continue }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+    $commandLine = $null
+    try {
+      $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($window.Owner)" -ErrorAction Stop).CommandLine
+    } catch {
+      # An unreadable command line is treated as the default profile below.
+    }
+    if (-not [string]::IsNullOrWhiteSpace($commandLine)) {
+      $match = [regex]::Match($commandLine, '(?i)(?:^|\\s)-profile\\s+"?([^"]+)"?')
+      if ($match.Success) {
+        $other = $match.Groups[1].Value.TrimEnd([char]92)
+        if (-not [string]::Equals($other, $targetTrimmed, [StringComparison]::OrdinalIgnoreCase)) { continue }
+      }
+    }
     if ($null -eq $exe) { $exe = $path }
     [void]$verified.Add($window)
   } catch {
@@ -136,6 +153,11 @@ if ($alive.Count -gt 0) {
 $payload = @{ status = 'closed'; exe = $exe } | ConvertTo-Json -Compress
 Write-Output ('DDN ' + $payload)
 `
+
+/** Embed the target profile in the helper without changing shell quoting. */
+export function windowsScript(profilePath: string): string {
+  return WINDOWS_SCRIPT.replace('__DDN_PROFILE__', profilePath.replace(/'/g, "''"))
+}
 
 /** Parse the helper's final marker line; exported for tests. */
 export function parseRestartOutput(stdout: string): ScriptResult | null {
@@ -167,11 +189,18 @@ export function firefoxLaunchArgs(profilePath: string, reopenUrl?: string): stri
   return ['-profile', profilePath, ...(reopenUrl === undefined ? [] : ['-new-tab', reopenUrl])]
 }
 
-async function closeAndGetExecutable(): Promise<ScriptResult> {
+async function closeAndGetExecutable(profilePath: string): Promise<ScriptResult> {
   try {
     const { stdout } = await run(
       windowsPowerShellPath(),
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_SCRIPT],
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        windowsScript(profilePath),
+      ],
       { timeout: 25_000, windowsHide: true },
     )
     return parseRestartOutput(stdout) ?? { status: 'close-failed' }
@@ -229,7 +258,7 @@ export async function restartFirefox(
   platform: NodeJS.Platform = process.platform,
 ): Promise<FirefoxRestartResult> {
   if (platform !== 'win32') return { ok: false, reason: 'unsupported' }
-  const closed = await closeAndGetExecutable()
+  const closed = await closeAndGetExecutable(profilePath)
   if (closed.status !== 'closed' || closed.exe === undefined) {
     return { ok: false, reason: closed.status === 'closed' ? 'no-exe' : closed.status }
   }
