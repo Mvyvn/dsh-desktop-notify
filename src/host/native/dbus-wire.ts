@@ -426,8 +426,14 @@ function decodeHeaderFields(reader: WireReader, headerLength: number): DecodedHe
     reader.align(8)
     const code = reader.u8()
     const declaredType = HEADER_FIELD_TYPE[code]
-    if (declaredType === undefined) throw new WireError('header-field-code')
     const variantType = readSignature(reader)
+    if (declaredType === undefined) {
+      // Unknown header fields are ignored as the specification requires, but
+      // their declared value is still validated and skipped exactly.
+      const skipped = decodeValue(reader, variantType, 0, 0)
+      if (skipped.next !== variantType.length) throw new WireError('header-field-type')
+      continue
+    }
     if (variantType !== declaredType) throw new WireError('header-field-type')
 
     switch (code) {

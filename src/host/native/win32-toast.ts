@@ -29,6 +29,8 @@ import { ROUTE_PREFIX } from '../../shared/contract.ts'
 import type {
   BackendResult,
   ClickStatus,
+  LaunchStatus,
+  NativeDiagnostics,
   NotificationBackend,
   NotificationItem,
 } from './backend.ts'
@@ -492,6 +494,11 @@ class Win32ToastBackend implements NotificationBackend {
   private clickConflicted = false
   /** Why the last probe failed; exposed through `/status` while it stays down. */
   private unavailableReason: string | null = null
+  /** The platform setting read by the last successful probe. */
+  private setting: string | null = null
+  /** Whether the desktop `dsh://` entrance was observed as registered. */
+  private launch: LaunchStatus = 'unknown'
+  private lastError: NativeDiagnostics['lastError'] = null
   private probeSucceeded = false
   /** Whether a show helper actually started; a shutdown clear is only needed then. */
   private showStarted = false
@@ -551,8 +558,11 @@ class Win32ToastBackend implements NotificationBackend {
       const setting = outcome.stdout.trim()
       if (setting !== 'Enabled') {
         this.unavailableReason = 'notifications-disabled'
+        this.setting = setting
         return false
       }
+      this.setting = setting
+      this.launch = await this.probeLaunch()
       this.unavailableReason = null
       this.probeSucceeded = true
       return true
@@ -562,12 +572,44 @@ class Win32ToastBackend implements NotificationBackend {
     }
   }
 
+  /**
+   * Whether the shell has a `dsh://` handler. A desktop toast's launch value is
+   * `dsh://open`; when that entrance is absent the toast still displays but the
+   * click is inert, so `/status` reports `launch: unavailable` instead of
+   * silently promising a working click.
+   */
+  private async probeLaunch(): Promise<LaunchStatus> {
+    const outcome = await this.runProcess({
+      file: this.regPath,
+      args: ['query', 'HKCU\\Software\\Classes\\dsh', '/v', 'URL Protocol'],
+      timeoutMs: REGISTRY_TIMEOUT_MS,
+    })
+    return outcome.kind === 'ok' && outcome.stdout.trim() !== '' ? 'available' : 'unavailable'
+  }
+
   clickStatus(): ClickStatus {
     if (this.platform !== 'win32') return 'unsupported'
     if (this.clickConflicted) return 'failed'
     if (this.clickOk) return 'ready'
     if (this.clickFailedAt !== 0) return 'failed'
     return 'pending'
+  }
+
+  launchStatus(): LaunchStatus {
+    return this.platform === 'win32' ? this.launch : 'unknown'
+  }
+
+  describe(): NativeDiagnostics {
+    return {
+      identity: this.identityOk ? { aumid: APP_ID, source: 'registry' } : null,
+      setting: this.setting,
+      launch: this.launchStatus(),
+      lastError: this.lastError,
+    }
+  }
+
+  private recordError(stage: 'registration' | 'show' | 'history', code: string): void {
+    this.lastError = { stage, code, atMs: this.now() }
   }
 
   /** The reason the last probe failed, or `null` when it succeeded. */
@@ -590,6 +632,7 @@ class Win32ToastBackend implements NotificationBackend {
     // handler is not. The first show pays for both, the click one in the
     // background, so a broken protocol never costs the notification.
     if (!(await this.ensureIdentity())) {
+      this.recordError('registration', 'registration-failed')
       return FAILURE_REGISTRATION
     }
     void this.ensureClick()
@@ -607,8 +650,10 @@ class Win32ToastBackend implements NotificationBackend {
       timeoutMs: PROCESS_TIMEOUT_MS,
     })
     if (outcome.kind === 'ok') {
+      this.lastError = null
       return { ok: true }
     }
+    this.recordError('show', `toast-${outcome.kind}`)
     return { ok: false, reason: `toast-${outcome.kind}` }
   }
 
@@ -636,7 +681,12 @@ class Win32ToastBackend implements NotificationBackend {
       args: [...POWERSHELL_FLAGS, '-File', helper, '-Clear', '-Aumid', APP_ID],
       timeoutMs: CLEAR_TIMEOUT_MS,
     })
-    return outcome.kind === 'ok'
+    if (outcome.kind === 'ok') {
+      this.lastError = null
+      return true
+    }
+    this.recordError('history', `clear-${outcome.kind}`)
+    return false
   }
 
   dispose(): Promise<void> {

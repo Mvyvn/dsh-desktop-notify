@@ -35,6 +35,30 @@ export interface NotificationItem {
 /** State of the click path, when a backend has one beyond showing the toast. */
 export type ClickStatus = 'ready' | 'pending' | 'failed' | 'unsupported'
 
+/** Whether the desktop's own `dsh://` entrance is registered. */
+export type LaunchStatus = 'available' | 'unavailable' | 'unknown'
+
+/** Where the display identity came from. */
+export interface NativeIdentity {
+  readonly aumid: string | null
+  readonly source: 'registry' | 'shortcut' | null
+}
+
+/** Structured native facts for `/status`; every field is optional to observe. */
+export interface NativeDiagnostics {
+  readonly identity: NativeIdentity | null
+  /** The platform notification setting, when the backend read one. */
+  readonly setting: string | null
+  /** Whether a toast click can reach the desktop app's `dsh://` entrance. */
+  readonly launch: LaunchStatus
+  /** The last failed stage and its fixed code, when one is known. */
+  readonly lastError: {
+    readonly stage: 'registration' | 'show' | 'history'
+    readonly code: string
+    readonly atMs: number
+  } | null
+}
+
 /** A backend failure with a reason safe to log. */
 export interface BackendFailure {
   readonly ok: false
@@ -63,6 +87,10 @@ export interface NotificationBackend {
    * never gates display: a missing handler costs the click, not the toast.
    */
   clickStatus?(): ClickStatus
+  /** Whether the desktop `dsh://open` entrance is registered, when known. */
+  launchStatus?(): LaunchStatus
+  /** Structured facts for `/status`, when the backend can report them. */
+  describe?(): NativeDiagnostics
   /** Explicitly remove this plugin's click registration, when the backend has one. */
   unregister?(): Promise<boolean>
   /** Why the last availability probe failed, when the backend knows. */

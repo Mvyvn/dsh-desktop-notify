@@ -290,6 +290,18 @@ export interface NativeStatus {
   readonly click: 'ready' | 'pending' | 'failed' | 'unsupported'
   /** Fixed reason the last availability probe failed, or `null`. */
   readonly reason: string | null
+  /** Display identity, when a Windows backend resolved one. */
+  readonly identity?: { readonly aumid: string | null; readonly source: string | null } | null
+  /** The platform notification setting, when the backend read one. */
+  readonly setting?: string | null
+  /** Whether a toast click can reach the desktop app. */
+  readonly launch?: 'available' | 'unavailable' | 'unknown'
+  /** The last failed stage, when the backend recorded one. */
+  readonly lastError?: {
+    readonly stage: 'registration' | 'show' | 'history'
+    readonly code: string
+    readonly atMs: number
+  } | null
 }
 
 /** Lifetime counters in `/status`. */

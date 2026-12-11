@@ -166,12 +166,14 @@ function activationUrlFor(
   deps: NotifierDeps,
   intent: NotificationIntent,
   backend: NotificationBackend,
-): string {
+): string | null {
   // A Windows Desktop toast must not open the default browser. The shell's
   // only registered entrance is `dsh://open`; page-level notifications are
-  // the primary desktop path, so this is the no-page fallback.
+  // the primary desktop path, so this is the no-page fallback. When the
+  // entrance is known to be missing the toast still displays without one:
+  // a launch that cannot work only pretends the click is alive.
   if (deps.runtime() === 'desktop' && backend.kind === 'win32-toast') {
-    return DESKTOP_OPEN_URL
+    return backend.launchStatus?.() === 'unavailable' ? null : DESKTOP_OPEN_URL
   }
   const token = deps.token.issue(intent.target)
   return `${deps.origin().replace(/\/+$/, '')}/dnotify/activate?t=${encodeURIComponent(token)}`

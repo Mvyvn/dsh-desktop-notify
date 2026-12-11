@@ -322,6 +322,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         available: nativeAvailable,
         click: backend?.clickStatus?.() ?? 'unsupported',
         reason: nativeReason,
+        ...(backend?.describe?.() ?? {}),
       },
       counters: metrics.snapshot(),
       sseDropped: hub.dropped,
@@ -399,6 +400,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       swAsset: swAssetAvailable,
       nativeBackend: backend?.kind ?? 'none',
       nativeAvailable,
+      nativeSetting: backend?.describe?.().setting ?? null,
       entryUrl: entry.available,
     })
   }

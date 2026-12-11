@@ -376,6 +376,22 @@ describe('D-Bus wire codec', () => {
     })
   })
 
+  // A method call to /x with an extension header field (code 200) whose value
+  // is the string "abc". Unknown fields must be skipped, not rejected.
+  const GOLDEN_UNKNOWN_HEADER = Buffer.from(
+    '6c01000100000000010000001c000000' +
+      '01016f00020000002f7800' +
+      '0000000000' +
+      'c80173000300000061626300' +
+      '00000000',
+    'hex',
+  )
+
+  it('ignores an unknown header field with a valid value', () => {
+    const { message } = decodeFrame(GOLDEN_UNKNOWN_HEADER)
+    expect(message).toMatchObject({ kind: 'method-call', serial: 1, path: '/x' })
+  })
+
   it('decodes a hand-assembled uint32-length string array', () => {
     const { message } = decodeFrame(GOLDEN_STRING_ARRAY_RETURN)
     expect(message.signature).toBe('as')
