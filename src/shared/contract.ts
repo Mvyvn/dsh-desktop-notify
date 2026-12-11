@@ -197,6 +197,14 @@ export interface PageReport {
   /** False when a Firefox page still needs the compatibility preference. */
   readonly browserReady?: boolean
   /**
+   * True once this page has held a delivery stream in its lifetime.
+   *
+   * A plugin restart empties the host registry; without this bit a page that
+   * was already open is indistinguishable from one that never connected, and
+   * the host would not ask it to rebuild the stream.
+   */
+  readonly resume?: boolean
+  /**
    * True for a liveness beat rather than a user event.
    *
    * Both kinds refresh the page's presence, so a quiet tab keeps receiving

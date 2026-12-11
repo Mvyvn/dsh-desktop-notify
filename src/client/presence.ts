@@ -88,6 +88,8 @@ export interface PresenceOptions {
   readonly getSessionId: () => string | null
   readonly getPermission?: () => PagePermission
   readonly getBrowserReady?: () => boolean
+  /** True once this page has held a stream; lets a restarted host ask for one. */
+  readonly getResume?: () => boolean
   /** Minimum gap between transport-driven beats; `0` disables them. */
   readonly beatAfterMs?: number
   /** Clock seam for tests; the page uses the real one. */
@@ -195,6 +197,7 @@ export function createPresence(options: PresenceOptions): Presence {
         runtime: options.runtime,
         permission: options.getPermission?.() ?? readPagePermission(),
         browserReady: options.getBrowserReady?.() ?? true,
+        ...(options.getResume?.() === true ? { resume: true } : {}),
         ...(beat ? { beat: true } : {}),
       },
       keepalive,

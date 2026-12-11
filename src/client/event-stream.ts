@@ -6,8 +6,10 @@
  *
  * `EventSource` cannot send `X-DDN-Client`, so the stream is a fetch with a
  * streaming reader and a small SSE parser. Reconnection is event-driven:
- * `online` and a visible tab retry at once, and one single-shot delay retries
- * a failed connection. There is no recurring poll.
+ * `online` and a visible tab retry at once, and a bounded backoff retries a
+ * failed connection. A host shutdown is not a final state: the plugin may be
+ * reloaded, so the page keeps retrying with a growing delay instead of staying
+ * dead until the user reloads. There is no recurring poll.
  */
 
 import type { Delivery, HelloData, NavigateCommand } from '../shared/contract.ts'
@@ -171,6 +173,13 @@ export interface EventStreamOptions {
   readonly retryDelayMs?: number
 }
 
+/**
+ * Delays for reconnect attempts after a host shutdown. A reloaded plugin comes
+ * back within a few seconds; the longer steps cover a real host restart without
+ * turning a page into a poller.
+ */
+const SHUTDOWN_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000] as const
+
 /** The running stream. */
 export interface EventStream {
   start(): void
@@ -194,6 +203,8 @@ export function createEventStream(options: EventStreamOptions): EventStream {
   let open = false
   let connectSeq = 0
   let failures = 0
+  /** Consecutive shutdown-driven reconnects; resets once a stream opens. */
+  let shutdownRetries = 0
 
   const clearRetry = (): void => {
     if (retryTimer !== undefined) {
@@ -204,10 +215,16 @@ export function createEventStream(options: EventStreamOptions): EventStream {
 
   const scheduleRetry = (): void => {
     if (disposed || stopped || retryTimer !== undefined) return
+    const delay =
+      shutdownRetries === 0
+        ? retryDelayMs
+        : (SHUTDOWN_RETRY_DELAYS_MS[
+            Math.min(shutdownRetries, SHUTDOWN_RETRY_DELAYS_MS.length) - 1
+          ] ?? retryDelayMs)
     retryTimer = setTimeout(() => {
       retryTimer = undefined
       void connect()
-    }, retryDelayMs)
+    }, delay)
   }
 
   const handle = (message: SseMessage): void => {
@@ -221,9 +238,20 @@ export function createEventStream(options: EventStreamOptions): EventStream {
       return
     }
     if (message.event === 'bye') {
-      stopped = true
-      clearRetry()
-      options.onBye?.(byeReason(message.data))
+      const reason = byeReason(message.data)
+      if (reason === 'replaced') {
+        // Another tab owns this page id now; reconnecting would fight it.
+        stopped = true
+        clearRetry()
+      } else {
+        // The host unloaded the plugin, not this page. Keep the stream
+        // recoverable while backing off, so a reload reconnects on its own.
+        stopped = false
+        failures = 0
+        shutdownRetries += 1
+        scheduleRetry()
+      }
+      options.onBye?.(reason)
       return
     }
     if (message.event !== 'deliver' && message.event !== 'navigate') return
@@ -266,6 +294,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
       }
       open = true
       failures = 0
+      shutdownRetries = 0
       options.onState?.('open')
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
@@ -284,27 +313,31 @@ export function createEventStream(options: EventStreamOptions): EventStream {
         open = false
         options.onState?.('closed')
       }
-      // Three single-shot retries cover a restart; after that only a browser
-      // online event or a visible tab reconnects. This is the ceiling that
-      // keeps a dead host from becoming a polling loop.
-      if (!disposed && !stopped && failures < 3) {
-        failures += 1
-        scheduleRetry()
+      // Three single-shot retries cover an ordinary outage; after that only a
+      // browser online event or a visible tab reconnects. A shutdown has its
+      // own bounded backoff, because the plugin is expected to come back.
+      if (!disposed && !stopped) {
+        if (shutdownRetries > 0) {
+          if (shutdownRetries < SHUTDOWN_RETRY_DELAYS_MS.length) scheduleRetry()
+        } else if (failures < 3) {
+          failures += 1
+          scheduleRetry()
+        }
       }
     }
   }
 
   const onOnline = (): void => {
-    stopped = false
+    if (stopped) return
     failures = 0
+    shutdownRetries = 0
     void connect()
   }
   const onVisibility = (): void => {
-    if (options.document.visibilityState === 'visible') {
-      stopped = false
-      failures = 0
-      void connect()
-    }
+    if (options.document.visibilityState !== 'visible' || stopped) return
+    failures = 0
+    shutdownRetries = 0
+    void connect()
   }
 
   const listen = (): void => {
@@ -323,9 +356,10 @@ export function createEventStream(options: EventStreamOptions): EventStream {
     },
     reconnect() {
       // Asked for by the host, which can see that this page holds no stream
-      // long after the three local retries are spent. A stream the host ended
-      // on purpose (`bye`, 401) is not resurrected here.
+      // long after the local retries are spent. A stream the host ended on
+      // purpose (`bye: replaced`, 401) is not resurrected here.
       if (disposed || stopped || connecting || open) return
+      shutdownRetries = 0
       void connect()
     },
     dispose() {

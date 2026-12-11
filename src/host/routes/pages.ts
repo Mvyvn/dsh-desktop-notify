@@ -68,13 +68,16 @@ export function createPageReportHandler(deps: PageReportDeps): WebRouteLike['han
     }
 
     const result = deps.registry.report(pageId, report)
-    // A page that lost a stream it once held cannot receive deliveries; the
-    // client's own retries are spent, so the answer asks for a rebuild. A page
-    // that never streamed is still connecting, or was never able to, and is
-    // not asked here.
+    // A page that lost a stream it once held — or that says it had one before
+    // this host process started — cannot receive deliveries; the client's own
+    // retries are spent, so the answer asks for a rebuild. A page that never
+    // streamed and does not claim a prior stream is still connecting, or was
+    // never able to, and is not asked here.
     const page = deps.registry.get(pageId)
     const reconnect =
-      page?.hasStreamed === true && page.streams === 0 ? { stream: 'reconnect' as const } : {}
+      page?.streams === 0 && (page.hasStreamed || report.resume === true)
+        ? { stream: 'reconnect' as const }
+        : {}
     if (!result.accepted) {
       sendJson(res, 200, { accepted: false, reason: result.reason, ...reconnect })
       return

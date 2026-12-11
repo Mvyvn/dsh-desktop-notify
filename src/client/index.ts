@@ -109,6 +109,9 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     location,
     getSessionId: () => tracker.current(),
     getBrowserReady: () => browserReady,
+    // A page that already streamed is not a fresh visitor after a host
+    // restart; the bit lets the report ask for a rebuild.
+    getResume: () => helloCount > 0,
     // The beat keeps the delivery window open on the web host and carries
     // input for the silence decision in both runtimes.
     send: (report, keepalive) => {
