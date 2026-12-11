@@ -255,6 +255,11 @@ export function createEventStream(options: EventStreamOptions): EventStream {
       return
     }
     if (message.event !== 'deliver' && message.event !== 'navigate') return
+    // Real traffic proves the host is serving again; only then clear the
+    // shutdown backoff. A bare `hello` does not, because a host can accept and
+    // drop a connection without ever delivering anything.
+    failures = 0
+    shutdownRetries = 0
     let parsed: unknown
     try {
       parsed = JSON.parse(message.data)
@@ -293,8 +298,6 @@ export function createEventStream(options: EventStreamOptions): EventStream {
         return
       }
       open = true
-      failures = 0
-      shutdownRetries = 0
       options.onState?.('open')
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
