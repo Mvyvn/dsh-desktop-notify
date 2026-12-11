@@ -197,17 +197,12 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     },
   })
   let nativeAvailable = false
+  let nativeReason: string | null = null
   let nativeProbe: Promise<boolean> | undefined
   let nativeProbeFailedAt = 0
   const ensureNative = (): Promise<boolean> => {
     if (backend === null) return Promise.resolve(false)
     if (nativeAvailable) return Promise.resolve(true)
-    if (backend.kind === 'win32-toast') {
-      // Windows registers and shows in one helper invocation; a separate probe
-      // would add a second ~600ms PowerShell start to the first notification.
-      nativeAvailable = true
-      return Promise.resolve(true)
-    }
     if (nativeProbe !== undefined) return nativeProbe
     // A failed probe is retried only after a minute, on demand: a broken
     // backend must not spawn a helper per notification, and no timer polls it.
@@ -218,11 +213,13 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       .probe()
       .then((available) => {
         nativeAvailable = available
+        nativeReason = available ? null : (backend.unavailable?.() ?? 'probe-failed')
         if (!available) nativeProbeFailedAt = now()
         return available
       })
       .catch(() => {
         nativeProbeFailedAt = now()
+        nativeReason = 'probe-failed'
         return false
       })
       .finally(() => {
@@ -323,6 +320,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         backend: backend?.kind ?? 'none',
         available: nativeAvailable,
         click: backend?.clickStatus?.() ?? 'unsupported',
+        reason: nativeReason,
       },
       counters: metrics.snapshot(),
       selfCheck: selfCheckFacts(),

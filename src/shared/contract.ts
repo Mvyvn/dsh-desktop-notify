@@ -278,6 +278,8 @@ export interface NativeStatus {
   readonly available: boolean
   /** Whether the native click path is registered; display does not depend on it. */
   readonly click: 'ready' | 'pending' | 'failed' | 'unsupported'
+  /** Fixed reason the last availability probe failed, or `null`. */
+  readonly reason: string | null
 }
 
 /** Lifetime counters in `/status`. */

@@ -63,6 +63,8 @@ export interface NotificationBackend {
    * never gates display: a missing handler costs the click, not the toast.
    */
   clickStatus?(): ClickStatus
+  /** Why the last availability probe failed, when the backend knows. */
+  unavailable?(): string | null
   probe(): Promise<boolean>
   show(item: NotificationItem): Promise<BackendResult>
   /**

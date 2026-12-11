@@ -125,7 +125,7 @@ try {
     exit 0
   }
   if ($Probe) {
-    [Console]::Out.WriteLine('probe-ok')
+    [Console]::Out.WriteLine([string]$notifier.Setting)
     exit 0
   }
   $stdinStream = [Console]::OpenStandardInput()
@@ -191,6 +191,7 @@ export interface Win32ToastOptions {
   readonly now?: () => number
 }
 
+const FAILURE_REGISTRATION = { ok: false, reason: 'registration-failed' } as const
 const FAILURE_TEXT_INVALID = { ok: false, reason: 'text-invalid' } as const
 const FAILURE_TEXT_EMPTY = { ok: false, reason: 'text-empty' } as const
 const FAILURE_ACTIVATION = { ok: false, reason: 'activation-url-invalid' } as const
@@ -340,21 +341,34 @@ function hasUnsafeCommandPathCharacter(value: string): boolean {
   return false
 }
 
-/** Everything `probe()` must ensure before a toast can be shown and clicked. */
-export function registryWrites(scriptPath: string): readonly RegistryWrite[] | null {
-  const command = protocolCommand(scriptPath)
-  if (command === null) return null
-  const schemeKey = `HKCU\\Software\\Classes\\${CLICK_SCHEME}`
+/** The registry identity the OS needs to accept a toast for this app. */
+export function identityWrites(): readonly RegistryWrite[] {
   return [
     {
       key: `HKCU\\Software\\Classes\\AppUserModelId\\${APP_ID}`,
       value: 'DisplayName',
       data: APP_DISPLAY_NAME,
     },
+  ]
+}
+
+/** The protocol handler a toast click follows; optional for display. */
+export function clickWrites(scriptPath: string): readonly RegistryWrite[] | null {
+  const command = protocolCommand(scriptPath)
+  if (command === null) return null
+  const schemeKey = `HKCU\\Software\\Classes\\${CLICK_SCHEME}`
+  return [
     { key: schemeKey, value: null, data: `URL:${CLICK_SCHEME} Protocol` },
     { key: schemeKey, value: 'URL Protocol', data: '' },
     { key: `${schemeKey}\\shell\\open\\command`, value: null, data: command },
   ]
+}
+
+/** Everything `probe()` must ensure before a toast can be shown and clicked. */
+export function registryWrites(scriptPath: string): readonly RegistryWrite[] | null {
+  const click = clickWrites(scriptPath)
+  if (click === null) return null
+  return [...identityWrites(), ...click]
 }
 
 /** Exact `reg.exe add` argv for one write; no shell quoting is involved. */
@@ -458,10 +472,16 @@ class Win32ToastBackend implements NotificationBackend {
   private readonly powershellPath = windowsPowerShellPath()
   private readonly regPath = windowsRegPath()
 
-  private registered = false
-  private registration: Promise<boolean> | undefined
-  /** When the last registration attempt failed; a retry waits out the window. */
-  private registrationFailedAt = 0
+  private identityOk = false
+  private identity: Promise<boolean> | undefined
+  /** When the last identity write failed; a retry waits out the window. */
+  private identityFailedAt = 0
+  private clickOk = false
+  private click: Promise<boolean> | undefined
+  /** When the last click registration failed; a retry waits out the window. */
+  private clickFailedAt = 0
+  /** Why the last probe failed; exposed through `/status` while it stays down. */
+  private unavailableReason: string | null = null
   private probeSucceeded = false
   /** Whether a show helper actually started; a shutdown clear is only needed then. */
   private showStarted = false
@@ -484,41 +504,64 @@ class Win32ToastBackend implements NotificationBackend {
   }
 
   /**
-   * Register the AUMID and protocol handler (idempotent), then verify in a
-   * throwaway PowerShell process that WinRT can construct a notifier.
+   * Register the display identity (best-effort click handler), then read the
+   * Windows notification setting in a throwaway PowerShell process.
    *
-   * Registration is the click path, not the display path: a toast without a
-   * handler is still worth showing, so a failed registration only makes
-   * `clickStatus()` report `failed` instead of hiding the notification.
+   * Only the identity gates display: a toast whose protocol handler could not
+   * be registered is still shown, and `clickStatus()` reports `failed`.
    */
   async probe(): Promise<boolean> {
     if (this.disposed || this.platform !== 'win32') return false
     if (this.probeSucceeded) return true
     try {
-      // Registration is best-effort: await it so the status reflects reality,
-      // but never let its failure decide whether a toast can be displayed.
-      await this.ensureRegistration()
+      if (!(await this.ensureIdentity())) {
+        this.unavailableReason = 'registration-failed'
+        return false
+      }
+      // The click handler is optional; a failure only shows in the status.
+      void this.ensureClick()
       if (this.disposed) return false
       const helper = await this.prepareHelper()
-      if (helper === null) return false
+      if (helper === null) {
+        this.unavailableReason = 'helper-unavailable'
+        return false
+      }
       const outcome = await this.runProcess({
         file: this.powershellPath,
         args: [...POWERSHELL_FLAGS, '-File', helper, '-Probe', '-Aumid', APP_ID],
         timeoutMs: PROCESS_TIMEOUT_MS,
       })
-      if (outcome.kind !== 'ok') return false
+      if (outcome.kind !== 'ok') {
+        this.unavailableReason = `toast-${outcome.kind}`
+        return false
+      }
+      // `CreateToastNotifier(...).Setting` is the only cheap signal that the
+      // OS will actually display; a disabled app/user/group policy shows up
+      // here instead of silently accepting `Show`.
+      const setting = outcome.stdout.trim()
+      if (setting !== 'Enabled') {
+        this.unavailableReason = 'notifications-disabled'
+        return false
+      }
+      this.unavailableReason = null
       this.probeSucceeded = true
       return true
     } catch {
+      this.unavailableReason = 'probe-failed'
       return false
     }
   }
 
   clickStatus(): ClickStatus {
     if (this.platform !== 'win32') return 'unsupported'
-    if (this.registered) return 'ready'
-    if (this.registrationFailedAt !== 0) return 'failed'
+    if (this.clickOk) return 'ready'
+    if (this.clickFailedAt !== 0) return 'failed'
     return 'pending'
+  }
+
+  /** The reason the last probe failed, or `null` when it succeeded. */
+  unavailable(): string | null {
+    return this.unavailableReason
   }
 
   async show(item: NotificationItem): Promise<BackendResult> {
@@ -532,10 +575,13 @@ class Win32ToastBackend implements NotificationBackend {
     if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
     const iconSrc = this.iconUriFor(item.iconPath)
     const xml = buildToastXml({ title: item.title, body: item.body, launch, iconSrc })
-    // Best-effort: the toast is shown whether or not the click handler could
-    // be registered. The first show pays for it in the background; later
-    // clicks still work because the command points at a stable script.
-    void this.ensureRegistration()
+    // The identity is required for the OS to accept the toast; the click
+    // handler is not. The first show pays for both, the click one in the
+    // background, so a broken protocol never costs the notification.
+    if (!(await this.ensureIdentity())) {
+      return FAILURE_REGISTRATION
+    }
+    void this.ensureClick()
     if (this.disposed) return FAILURE_DISPOSED
     const helper = await this.prepareHelper()
     if (helper === null) return FAILURE_HELPER
@@ -615,37 +661,57 @@ class Win32ToastBackend implements NotificationBackend {
     return uri
   }
 
-  private async ensureRegistration(): Promise<boolean> {
-    if (this.registered) return true
+  private async ensureIdentity(): Promise<boolean> {
+    if (this.identityOk) return true
     // A broken registry is not retried on every show: one failed attempt costs
-    // four synchronous `reg.exe` runs, and a caller in a loop would spawn them
-    // without bound. The window is short enough that a manual registry fix is
-    // picked up without a restart.
-    if (
-      this.registrationFailedAt !== 0 &&
-      this.now() - this.registrationFailedAt < REGISTRATION_RETRY_MS
-    ) {
+    // a few synchronous `reg.exe` runs, and a caller in a loop would spawn them
+    // without bound. The window is short enough that a manual fix is picked up
+    // without a restart.
+    if (this.identityFailedAt !== 0 && this.now() - this.identityFailedAt < REGISTRATION_RETRY_MS) {
       return false
     }
-    this.registration ??= this.register()
+    this.identity ??= this.writeValues(identityWrites())
       .then((ok) => {
-        if (!ok) this.registrationFailedAt = this.now()
+        this.identityOk = ok
+        if (!ok) this.identityFailedAt = this.now()
         return ok
       })
       .finally(() => {
-        this.registration = undefined
+        this.identity = undefined
       })
-    return this.registration
+    return this.identity
   }
 
-  private async register(): Promise<boolean> {
+  private async ensureClick(): Promise<boolean> {
+    if (this.clickOk) return true
+    if (this.clickFailedAt !== 0 && this.now() - this.clickFailedAt < REGISTRATION_RETRY_MS) {
+      return false
+    }
+    this.click ??= this.registerClick()
+      .then((ok) => {
+        this.clickOk = ok
+        if (!ok) this.clickFailedAt = this.now()
+        return ok
+      })
+      .finally(() => {
+        this.click = undefined
+      })
+    return this.click
+  }
+
+  private async registerClick(): Promise<boolean> {
+    // The script is the only executable part of the click path; a registration
+    // pointing at a missing file would turn every click into a no-op.
+    const scriptPath = fileURLToPath(CLICK_SCRIPT_URL)
+    if (!existsSync(scriptPath)) return false
+    const writes = clickWrites(scriptPath)
+    if (writes === null) return false
+    return this.writeValues(writes)
+  }
+
+  /** Apply every write, then read each one back and compare exactly. */
+  private async writeValues(writes: readonly RegistryWrite[]): Promise<boolean> {
     try {
-      const scriptPath = fileURLToPath(CLICK_SCRIPT_URL)
-      // The script is the only executable part of the click path; a registration
-      // pointing at a missing file would turn every click into a no-op.
-      if (!existsSync(scriptPath)) return false
-      const writes = registryWrites(scriptPath)
-      if (writes === null) return false
       for (const write of writes) {
         const outcome = await this.runProcess({
           file: this.regPath,
@@ -663,7 +729,6 @@ class Win32ToastBackend implements NotificationBackend {
         if (outcome.kind !== 'ok') return false
         if (parseRegQueryValue(outcome.stdout, write.value) !== write.data) return false
       }
-      this.registered = true
       return true
     } catch {
       return false

@@ -85,7 +85,7 @@ async function createWorld(): Promise<World> {
     runtime: 'web',
     startedAtMs: now,
     pages: [],
-    native: { backend: 'none', available: false, click: 'unsupported' },
+    native: { backend: 'none', available: false, click: 'unsupported', reason: null },
     counters: { deliveries: 0, browser: 0, native: 0, clicks: 0, dropped: 0 },
     selfCheck: { ok: true, checks: [] },
     entryUrl: false,

@@ -82,7 +82,10 @@ interface FakeOs {
 
 interface FakeOsOptions {
   readonly toast?: ProcessOutcome
+  readonly probe?: ProcessOutcome
+  readonly toastSetting?: string
   readonly failAdds?: boolean
+  readonly failProtocolAdds?: boolean
 }
 
 /**
@@ -98,6 +101,8 @@ function createFakeOs(options: FakeOsOptions = {}): FakeOs {
       requests.push(request)
       if (request.args[0] === 'add') {
         if (options.failAdds === true) return FAILED
+        const key = request.args[1] ?? ''
+        if (options.failProtocolAdds === true && !key.includes('AppUserModelId')) return FAILED
         const write = readRegAdd(request.args)
         if (write === null) return FAILED
         const bucket = values.get(write.key) ?? new Map<string, string>()
@@ -115,6 +120,11 @@ function createFakeOs(options: FakeOsOptions = {}): FakeOs {
           stdout: `\r\n${query.key}\r\n    ${query.name}    REG_SZ    ${data}\r\n\r\n`,
         }
       }
+      if (request.args.includes('-Probe')) {
+        return options.probe ?? { kind: 'ok', code: 0, stdout: options.toastSetting ?? 'Enabled' }
+      }
+      // A real toast helper fails when Windows has notifications disabled.
+      if (options.toastSetting !== undefined && options.toastSetting !== 'Enabled') return FAILED
       return options.toast ?? { kind: 'ok', code: 0, stdout: 'shown' }
     },
   }
@@ -367,12 +377,29 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
-  it('keeps showing when a registry write fails and reports the click path', async () => {
-    const os = createFakeOs({ failAdds: true })
+  it('keeps showing when the click registration fails and reports the click path', async () => {
+    const os = createFakeOs({ failProtocolAdds: true })
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
     await expect(backend.probe()).resolves.toBe(true)
     expect(backend.clickStatus?.()).toBe('failed')
     await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    await backend.dispose()
+  })
+
+  it('reports an unavailable identity when the AUMID write cannot be verified', async () => {
+    const os = createFakeOs({ failAdds: true })
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    expect(backend.unavailable?.()).toBe('registration-failed')
+    await backend.dispose()
+  })
+
+  it('treats a disabled notification setting as unavailable', async () => {
+    const os = createFakeOs({ toastSetting: 'DisabledForApplication' })
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(false)
+    expect(backend.unavailable?.()).toBe('notifications-disabled')
+    await expect(backend.show(item())).resolves.toEqual({ ok: false, reason: 'toast-exit' })
     await backend.dispose()
   })
 
@@ -388,7 +415,7 @@ describe('win32 toast backend', () => {
   })
 
   it('returns false instead of throwing when the toast probe exits non-zero', async () => {
-    const os = createFakeOs({ toast: FAILED })
+    const os = createFakeOs({ probe: FAILED })
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
     await expect(backend.probe()).resolves.toBe(false)
     await backend.dispose()
@@ -448,8 +475,8 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
-  it('does not retry a failed registration on every show', async () => {
-    const os = createFakeOs({ failAdds: true })
+  it('does not retry a failed click registration on every show', async () => {
+    const os = createFakeOs({ failProtocolAdds: true })
     let clock = NOW
     const backend = createWin32ToastBackend({
       platform: 'win32',
@@ -459,19 +486,19 @@ describe('win32 toast backend', () => {
     await expect(backend.probe()).resolves.toBe(true)
     expect(backend.clickStatus?.()).toBe('failed')
     const adds = (): number => os.requests.filter((request) => request.args[0] === 'add').length
-    expect(adds()).toBe(1)
+    expect(adds()).toBe(2)
     await expect(backend.show(item())).resolves.toEqual({ ok: true })
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(adds()).toBe(1)
+    expect(adds()).toBe(2)
     // After the window, one show may try again (and fail again), in the
     // background, while the toast is still shown.
     clock += 31_000
     await expect(backend.show(item())).resolves.toEqual({ ok: true })
     const deadline = Date.now() + 1_000
-    while (adds() === 1 && Date.now() < deadline) {
+    while (adds() === 2 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
-    expect(adds()).toBe(2)
+    expect(adds()).toBe(3)
     await backend.dispose()
   })
 
