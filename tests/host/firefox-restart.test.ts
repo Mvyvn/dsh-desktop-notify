@@ -58,7 +58,7 @@ describe('restartFirefox', () => {
 
   it('leaves windows opened with another profile alone', () => {
     expect(WINDOWS_SCRIPT).toContain('-profile')
-    expect(WINDOWS_SCRIPT).toContain("$targetProfile.TrimEnd([char]92)")
+    expect(WINDOWS_SCRIPT).toContain('$targetProfile.TrimEnd([char]92)')
     const script = windowsScript("C:\\Users\\O'Brien\\Profiles\\p1")
     expect(script).toContain("C:\\Users\\O''Brien\\Profiles\\p1")
     expect(script).not.toContain('__DDN_PROFILE__')

@@ -65,7 +65,6 @@ function ruleFor(from) {
   return ALLOWED[from] ?? null
 }
 
-
 function checkFile(file) {
   const fileRel = relative(ROOT, file).split(sep).join('/')
   const from = layerOf(fileRel)

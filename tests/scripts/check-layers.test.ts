@@ -39,7 +39,7 @@ describe('check-layers import extraction', () => {
   })
 
   it('finds an import written across several lines', () => {
-    const source = ["import {", '  page,', "} from '../client/page'", ''].join('\n')
+    const source = ['import {', '  page,', "} from '../client/page'", ''].join('\n')
     expect(importSpecs(source)).toEqual([{ spec: '../client/page', line: 1 }])
   })
 })
