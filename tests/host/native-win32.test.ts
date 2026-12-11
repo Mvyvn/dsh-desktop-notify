@@ -367,10 +367,12 @@ describe('win32 toast backend', () => {
     await backend.dispose()
   })
 
-  it('returns false instead of throwing when a registry write fails', async () => {
+  it('keeps showing when a registry write fails and reports the click path', async () => {
     const os = createFakeOs({ failAdds: true })
     const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
-    await expect(backend.probe()).resolves.toBe(false)
+    await expect(backend.probe()).resolves.toBe(true)
+    expect(backend.clickStatus?.()).toBe('failed')
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
     await backend.dispose()
   })
 
@@ -454,20 +456,22 @@ describe('win32 toast backend', () => {
       processes: os.runner,
       now: () => clock,
     })
-    await expect(backend.probe()).resolves.toBe(false)
-    const afterProbe = os.requests.length
-    await expect(backend.show(item())).resolves.toEqual({
-      ok: false,
-      reason: 'registration-failed',
-    })
-    expect(os.requests).toHaveLength(afterProbe)
-    // After the window, one show may try again (and fail again).
+    await expect(backend.probe()).resolves.toBe(true)
+    expect(backend.clickStatus?.()).toBe('failed')
+    const adds = (): number => os.requests.filter((request) => request.args[0] === 'add').length
+    expect(adds()).toBe(1)
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(adds()).toBe(1)
+    // After the window, one show may try again (and fail again), in the
+    // background, while the toast is still shown.
     clock += 31_000
-    await expect(backend.show(item())).resolves.toEqual({
-      ok: false,
-      reason: 'registration-failed',
-    })
-    expect(os.requests.length).toBeGreaterThan(afterProbe)
+    await expect(backend.show(item())).resolves.toEqual({ ok: true })
+    const deadline = Date.now() + 1_000
+    while (adds() === 1 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(adds()).toBe(2)
     await backend.dispose()
   })
 

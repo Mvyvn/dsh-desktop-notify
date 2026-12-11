@@ -32,6 +32,9 @@ export interface NotificationItem {
   readonly createdAtMs: number
 }
 
+/** State of the click path, when a backend has one beyond showing the toast. */
+export type ClickStatus = 'ready' | 'pending' | 'failed' | 'unsupported'
+
 /** A backend failure with a reason safe to log. */
 export interface BackendFailure {
   readonly ok: false
@@ -55,6 +58,11 @@ export type BackendResult = BackendSuccess | BackendFailure
  */
 export interface NotificationBackend {
   readonly kind: 'win32-toast' | 'linux-dbus'
+  /**
+   * Whether a click can still reach the host. Registration is best-effort and
+   * never gates display: a missing handler costs the click, not the toast.
+   */
+  clickStatus?(): ClickStatus
   probe(): Promise<boolean>
   show(item: NotificationItem): Promise<BackendResult>
   /**

@@ -319,7 +319,11 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         seq: page.seq,
         lastSeenAgeMs: Math.max(0, now() - page.lastSeenMs),
       })),
-      native: { backend: backend?.kind ?? 'none', available: nativeAvailable },
+      native: {
+        backend: backend?.kind ?? 'none',
+        available: nativeAvailable,
+        click: backend?.clickStatus?.() ?? 'unsupported',
+      },
       counters: metrics.snapshot(),
       selfCheck: selfCheckFacts(),
       entryUrl: entry.available,

@@ -26,7 +26,12 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ROUTE_PREFIX } from '../../shared/contract.ts'
-import type { BackendResult, NotificationBackend, NotificationItem } from './backend.ts'
+import type {
+  BackendResult,
+  ClickStatus,
+  NotificationBackend,
+  NotificationItem,
+} from './backend.ts'
 import { ProcessPool } from './process-pool.ts'
 import { windowsPowerShellPath, windowsRegPath } from './system-paths.ts'
 
@@ -189,7 +194,6 @@ export interface Win32ToastOptions {
 const FAILURE_TEXT_INVALID = { ok: false, reason: 'text-invalid' } as const
 const FAILURE_TEXT_EMPTY = { ok: false, reason: 'text-empty' } as const
 const FAILURE_ACTIVATION = { ok: false, reason: 'activation-url-invalid' } as const
-const FAILURE_REGISTRATION = { ok: false, reason: 'registration-failed' } as const
 const FAILURE_HELPER = { ok: false, reason: 'helper-unavailable' } as const
 const FAILURE_PLATFORM = { ok: false, reason: 'unsupported-platform' } as const
 const FAILURE_DISPOSED = { ok: false, reason: 'disposed' } as const
@@ -481,16 +485,19 @@ class Win32ToastBackend implements NotificationBackend {
 
   /**
    * Register the AUMID and protocol handler (idempotent), then verify in a
-   * throwaway PowerShell process that WinRT can construct a notifier. A
-   * toast whose click cannot reach the host is worse than falling back to the
-   * browser line, so click readiness is part of the availability answer: the
-   * port exposes only one boolean.
+   * throwaway PowerShell process that WinRT can construct a notifier.
+   *
+   * Registration is the click path, not the display path: a toast without a
+   * handler is still worth showing, so a failed registration only makes
+   * `clickStatus()` report `failed` instead of hiding the notification.
    */
   async probe(): Promise<boolean> {
     if (this.disposed || this.platform !== 'win32') return false
     if (this.probeSucceeded) return true
     try {
-      if (!(await this.ensureRegistration())) return false
+      // Registration is best-effort: await it so the status reflects reality,
+      // but never let its failure decide whether a toast can be displayed.
+      await this.ensureRegistration()
       if (this.disposed) return false
       const helper = await this.prepareHelper()
       if (helper === null) return false
@@ -507,6 +514,13 @@ class Win32ToastBackend implements NotificationBackend {
     }
   }
 
+  clickStatus(): ClickStatus {
+    if (this.platform !== 'win32') return 'unsupported'
+    if (this.registered) return 'ready'
+    if (this.registrationFailedAt !== 0) return 'failed'
+    return 'pending'
+  }
+
   async show(item: NotificationItem): Promise<BackendResult> {
     if (this.disposed || this.stopping) return FAILURE_DISPOSED
     if (this.platform !== 'win32') return FAILURE_PLATFORM
@@ -518,9 +532,10 @@ class Win32ToastBackend implements NotificationBackend {
     if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
     const iconSrc = this.iconUriFor(item.iconPath)
     const xml = buildToastXml({ title: item.title, body: item.body, launch, iconSrc })
-    if (!(await this.ensureRegistration())) {
-      return this.disposed ? FAILURE_DISPOSED : FAILURE_REGISTRATION
-    }
+    // Best-effort: the toast is shown whether or not the click handler could
+    // be registered. The first show pays for it in the background; later
+    // clicks still work because the command points at a stable script.
+    void this.ensureRegistration()
     if (this.disposed) return FAILURE_DISPOSED
     const helper = await this.prepareHelper()
     if (helper === null) return FAILURE_HELPER

@@ -276,6 +276,8 @@ export interface PageStatus {
 export interface NativeStatus {
   readonly backend: 'win32-toast' | 'linux-dbus' | 'none'
   readonly available: boolean
+  /** Whether the native click path is registered; display does not depend on it. */
+  readonly click: 'ready' | 'pending' | 'failed' | 'unsupported'
 }
 
 /** Lifetime counters in `/status`. */
