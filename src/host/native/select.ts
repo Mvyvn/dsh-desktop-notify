@@ -12,7 +12,7 @@
 
 import type { NotificationBackend } from './backend.ts'
 import { createLinuxDbusBackend } from './linux-notify.ts'
-import { createWin32ToastBackend } from './win32-toast.ts'
+import { createWin32ToastBackend, windowsActivationPortFile } from './win32-toast.ts'
 
 /** Inputs the selection needs from the composition root. */
 export interface SelectBackendOptions {
@@ -26,7 +26,13 @@ export interface SelectBackendOptions {
 /** Pick the backend for the current platform, or `null` when unsupported. */
 export function selectBackend(options: SelectBackendOptions = {}): NotificationBackend | null {
   const platform = options.platform ?? process.platform
-  if (platform === 'win32') return createWin32ToastBackend({ platform })
+  if (platform === 'win32') {
+    const portFile = windowsActivationPortFile()
+    return createWin32ToastBackend({
+      platform,
+      ...(portFile === null ? {} : { portFile }),
+    })
+  }
   if (platform === 'linux') {
     return createLinuxDbusBackend({
       ...(options.onActivate === undefined ? {} : { onActivate: options.onActivate }),

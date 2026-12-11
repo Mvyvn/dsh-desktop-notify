@@ -21,7 +21,7 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -198,6 +198,12 @@ export interface Win32ToastOptions {
   readonly processes?: Win32ProcessRunner
   /** Defaults to `Date.now`; only the registration retry window reads it. */
   readonly now?: () => number
+  /**
+   * File that records the loopback port this process serves. Production passes
+   * `windowsActivationPortFile()`; tests leave it unset so they never touch the
+   * real profile.
+   */
+  readonly portFile?: string
 }
 
 const FAILURE_REGISTRATION = { ok: false, reason: 'registration-failed' } as const
@@ -309,6 +315,32 @@ function isLoopbackUrl(url: URL, pathname: string): boolean {
   // The click route accepts only the token; extra parameters would make the
   // toast launch disagree with the host's parsed request.
   return /^\?t=[A-Za-z0-9._~-]{1,2048}$/.test(url.search)
+}
+
+/**
+ * The loopback port a toast click targets, or null when the URL is not one the
+ * click handler accepts. The port is recorded for the protocol forwarder so a
+ * hostile `dsh-notify:` link cannot choose its own target.
+ */
+export function activationPort(activationUrl: string): number | null {
+  let url: URL
+  try {
+    url = new URL(activationUrl)
+  } catch {
+    return null
+  }
+  if (!isLoopbackUrl(url, `${ROUTE_PREFIX}/activate`)) return null
+  return url.port === '' ? 80 : Number(url.port)
+}
+
+/**
+ * Where this process records the port it listens on for the protocol
+ * forwarder. Null on hosts without a Windows profile.
+ */
+export function windowsActivationPortFile(): string | null {
+  const base = process.env.LOCALAPPDATA
+  if (base === undefined || base === '') return null
+  return join(base, 'dsh-desktop-notify', 'activate-port')
 }
 
 /**
@@ -473,6 +505,9 @@ class Win32ToastBackend implements NotificationBackend {
   private readonly platform: NodeJS.Platform
   private readonly runner: Win32ProcessRunner
   private readonly now: () => number
+  private readonly portFile: string | undefined
+  /** The port already written to `portFile`; null before the first write. */
+  private portFileWritten: number | null = null
   private readonly pool = new ProcessPool({
     maxActive: TOAST_CONCURRENCY,
     maxQueued: TOAST_QUEUE_DEPTH,
@@ -518,6 +553,24 @@ class Win32ToastBackend implements NotificationBackend {
     this.platform = options.platform ?? process.platform
     this.runner = options.processes ?? createSpawnRunner()
     this.now = options.now ?? Date.now
+    this.portFile = options.portFile
+  }
+
+  /**
+   * Record the port this process serves so the protocol forwarder only sends a
+   * token back to it. Best effort: the toast never waits on this write.
+   */
+  private recordClickPort(activationUrl: string | null): void {
+    if (this.portFile === undefined || activationUrl === null) return
+    const port = activationPort(activationUrl)
+    if (port === null || this.portFileWritten === port) return
+    this.portFileWritten = port
+    const path = this.portFile
+    void mkdir(dirname(path), { recursive: true })
+      .then(() => writeFile(path, `${port}\n`, 'utf8'))
+      .catch(() => {
+        if (this.portFileWritten === port) this.portFileWritten = null
+      })
   }
 
   /**
@@ -626,6 +679,7 @@ class Win32ToastBackend implements NotificationBackend {
     if (item.title.trim() === '' && item.body.trim() === '') return FAILURE_TEXT_EMPTY
     const launch = item.activationUrl === null ? null : toastLaunch(item.activationUrl)
     if (item.activationUrl !== null && launch === null) return FAILURE_ACTIVATION
+    this.recordClickPort(item.activationUrl)
     const iconSrc = this.iconUriFor(item.iconPath)
     const xml = buildToastXml({ title: item.title, body: item.body, launch, iconSrc })
     // The identity is required for the OS to accept the toast; the click

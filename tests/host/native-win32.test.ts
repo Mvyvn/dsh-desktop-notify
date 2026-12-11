@@ -3,15 +3,18 @@
 
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { NotificationItem } from '../../src/host/native/backend.ts'
 import { windowsPowerShellPath } from '../../src/host/native/system-paths.ts'
 import {
+  activationPort,
   buildToastXml,
   createWin32ToastBackend,
   escapeXml,
@@ -238,6 +241,21 @@ describe('toast launch', () => {
 
   it('refuses an oversized activation URL', () => {
     expect(toastLaunch(`http://127.0.0.1:3080/dnotify/activate?t=${'a'.repeat(2_100)}`)).toBeNull()
+  })
+})
+
+describe('activation port', () => {
+  it('reads the port the click handler will forward to', () => {
+    expect(activationPort('http://127.0.0.1:3080/dnotify/activate?t=ddn1.a.b')).toBe(3080)
+    expect(activationPort('http://127.0.0.1/dnotify/activate?t=ddn1.a.b')).toBe(80)
+  })
+
+  it('refuses a URL the click handler does not accept', () => {
+    expect(activationPort('dsh://open')).toBeNull()
+    expect(activationPort('https://127.0.0.1:3080/dnotify/activate?t=x')).toBeNull()
+    expect(activationPort('http://127.0.0.1:3080/dnotify/click?t=x')).toBeNull()
+    expect(activationPort('http://192.0.2.1:3080/dnotify/activate?t=x')).toBeNull()
+    expect(activationPort('')).toBeNull()
   })
 })
 
@@ -653,6 +671,25 @@ describe('win32 toast backend', () => {
     expect(existsSync(scriptPath ?? '')).toBe(false)
     await expect(backend.show(item())).resolves.toEqual({ ok: false, reason: 'disposed' })
   })
+
+  it('records the loopback port for the protocol forwarder', async () => {
+    const os = createFakeOs()
+    const directory = await mkdtemp(join(tmpdir(), 'ddn-port-'))
+    const portFile = join(directory, 'activate-port')
+    const backend = createWin32ToastBackend({
+      platform: 'win32',
+      processes: os.runner,
+      portFile,
+    })
+    try {
+      await expect(backend.show(item())).resolves.toEqual({ ok: true })
+      await vi.waitFor(async () => {
+        expect(await readFile(portFile, 'utf8')).toBe('3080\n')
+      })
+    } finally {
+      await backend.dispose()
+    }
+  })
 })
 
 const POWERSHELL =
@@ -661,6 +698,8 @@ const POWERSHELL =
     : join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 
 const FORWARDER_SCRIPT = fileURLToPath(new URL('../../assets/notify-click.ps1', import.meta.url))
+/** Isolate the forwarder from a usable profile in the test environment. */
+const FORWARDER_PROFILE = mkdtempSync(join(tmpdir(), 'ddn-forwarder-'))
 
 interface StubRequest {
   readonly method: string
@@ -723,7 +762,15 @@ function runForwarder(
         FORWARDER_SCRIPT,
         ...args,
       ],
-      { windowsHide: true, env: { ...process.env, DSH_DDN_ACTIVATE_BASE: '', ...env } },
+      {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          DSH_DDN_ACTIVATE_BASE: '',
+          LOCALAPPDATA: FORWARDER_PROFILE,
+          ...env,
+        },
+      },
     )
     let stdout = ''
     let stderr = ''
@@ -808,6 +855,37 @@ describe.skipIf(process.platform !== 'win32')('notify-click.ps1', () => {
     } finally {
       await closeStub(origin)
       await closeStub(override)
+    }
+  }, 15_000)
+
+  it('refuses a URI port that disagrees with the recorded one', async () => {
+    const stub = await startStub()
+    const profile = mkdtempSync(join(tmpdir(), 'ddn-forwarder-'))
+    mkdirSync(join(profile, 'dsh-desktop-notify'))
+    writeFileSync(join(profile, 'dsh-desktop-notify', 'activate-port'), '1\n')
+    try {
+      const uri = `dsh-notify:http://127.0.0.1:${stub.port}/dnotify/activate?t=ddn1.a.b`
+      const result = await runForwarder([uri], { LOCALAPPDATA: profile })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('target-port-mismatch')
+      expect(stub.requests).toHaveLength(0)
+    } finally {
+      await closeStub(stub)
+    }
+  }, 15_000)
+
+  it('accepts a URI port that matches the recorded one', async () => {
+    const stub = await startStub()
+    const profile = mkdtempSync(join(tmpdir(), 'ddn-forwarder-'))
+    mkdirSync(join(profile, 'dsh-desktop-notify'))
+    writeFileSync(join(profile, 'dsh-desktop-notify', 'activate-port'), `${stub.port}\n`)
+    try {
+      const uri = `dsh-notify:http://127.0.0.1:${stub.port}/dnotify/activate?t=ddn1.a.b`
+      const result = await runForwarder([uri], { LOCALAPPDATA: profile })
+      expect(result.code).toBe(0)
+      expect(stub.requests).toHaveLength(1)
+    } finally {
+      await closeStub(stub)
     }
   }, 15_000)
 })
