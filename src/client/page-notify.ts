@@ -21,6 +21,11 @@ export type PageNotificationFailure =
   | 'unsupported'
   | 'show-failed'
 
+/** Whether a failed page show means the page lane should step aside for now. */
+export function pageLaneUnavailable(reason: PageNotificationFailure): boolean {
+  return reason === 'show-failed' || reason === 'unsupported'
+}
+
 /** Result of one page-notification attempt. */
 export type PageNotificationResult =
   | { readonly shown: true; readonly clickId: ClickId }
