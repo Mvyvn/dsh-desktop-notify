@@ -7,8 +7,9 @@
  * A new stream for the same page replaces the old one: the old response
  * receives `bye: replaced` and is ended, so a duplicated tab cannot keep a
  * ghost delivery target alive. Writes are bounded — when the socket applies
- * backpressure the hub buffers a small queue and drops the oldest frame past
- * the limit rather than growing without bound.
+ * backpressure the hub buffers a small queue and refuses the frame that would
+ * exceed it, so `send()` reports a dropped delivery instead of silently
+ * evicting one that was already counted as delivered.
  *
  * The 25-second comment is a transport keepalive, not a state poll: it writes
  * one SSE comment and reschedules itself, and it is cleared with the stream.
@@ -118,8 +119,9 @@ export class SseHub {
     if (connection === undefined || connection.closed) return false
     const body = frame(event, data)
     if (Buffer.byteLength(body, 'utf8') > MAX_FRAME_BYTES) return false
-    if (countsAsDelivery) this.deliveryCounter += 1
-    return this.write(connection, body)
+    const accepted = this.write(connection, body)
+    if (accepted && countsAsDelivery) this.deliveryCounter += 1
+    return accepted
   }
 
   /** End one stream with a reason. */
@@ -165,8 +167,10 @@ export class SseHub {
 
   private enqueue(connection: Connection, body: string): boolean {
     if (connection.queue.length >= this.queueDepth) {
-      connection.queue.shift()
+      // The caller counts this frame as dropped; keeping the queued ones means
+      // every frame reported as delivered really does reach the socket.
       this.droppedFrames += 1
+      return false
     }
     connection.queue.push(body)
     return true

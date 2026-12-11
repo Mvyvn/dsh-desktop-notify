@@ -26,6 +26,18 @@ describe('buildDeepLink', () => {
 describe('EntryUrlCapture', () => {
   const origin = 'http://127.0.0.1:3080'
 
+  it('never puts the entry credential in a page deep link', () => {
+    const capture = new EntryUrlCapture(() => origin)
+    capture.capture(`${origin}/`, [
+      { label: 'dsh web', url: `${origin}/?token=secret`, open: true },
+    ])
+    expect(capture.pageDeepLink({ kind: 'session', sessionId: 's-1' })).toBe(
+      `${origin}/#${DEEP_LINK_KEY}=session%3As-1`,
+    )
+    // The credentialed form still exists for a tab that needs a session.
+    expect(capture.deepLink({ kind: 'session', sessionId: 's-1' })).toContain('token=secret')
+  })
+
   it('keeps the first same-origin entry and ignores foreign origins', () => {
     const capture = new EntryUrlCapture(() => origin)
     capture.capture(`${origin}/`, [

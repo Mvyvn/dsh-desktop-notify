@@ -59,7 +59,7 @@ function clickSetup(runtime: Runtime = 'web') {
     makeClickId: () => 'c_0123456789abcdef' as ClickId,
     recordClick: (row) => clicks.push(row),
   })
-  return { token, registry, hub, handler, clicks }
+  return { token, registry, hub, entry, handler, clicks }
 }
 
 describe('createClickHandler', () => {
@@ -98,6 +98,29 @@ describe('createClickHandler', () => {
     expect(test.clicks).toMatchObject([
       { entry: 'http', result: 'navigated', targetKind: 'session', pageId: pageId },
     ])
+  })
+
+  it('sends a token-free navigate command to the attached page', async () => {
+    const test = clickSetup()
+    test.entry.capture(`${ORIGIN}/`, [
+      { label: 'dsh web', url: `${ORIGIN}/?token=secret`, open: true },
+    ])
+    test.registry.attach(pageId)
+    test.registry.report(pageId, {
+      seq: 1,
+      focused: false,
+      visibility: 'visible',
+      sessionId: null,
+      path: '/',
+      runtime: 'web',
+    })
+    const raw = test.token.issue({ kind: 'session', sessionId: 'session-a' })
+    const response = new FakeResponse()
+    await test.handler(fakeRequest({ url: `/dnotify/click?t=${raw}` }), response.asResponse())
+    expect(test.hub.sendNavigate).toHaveBeenCalledWith(
+      pageId,
+      expect.objectContaining({ deepLink: `${ORIGIN}/#dsh-notify=session%3Asession-a` }),
+    )
   })
 
   it('rejects a missing token, an expired token, and a desktop runtime', async () => {

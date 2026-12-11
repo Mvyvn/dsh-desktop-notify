@@ -271,13 +271,17 @@ class LinuxDbusBackend implements NotificationBackend {
 
   async show(item: NotificationItem): Promise<BackendResult> {
     if (this.#state === 'disposed') return { ok: false, reason: 'disposed' }
-    if (this.#state === 'closed') {
-      // v2 reconnected on the next send instead of staying dead until reload.
-      // The setup promise is shared, so concurrent sends still create one bus.
+    if (this.#state !== 'ready') {
+      // A first show or a reconnect may still be connecting; both share one
+      // setup promise, so a concurrent send waits for that bus instead of
+      // failing with `bus-unavailable` and losing the notification.
       try {
         await this.#ensureReady()
-      } catch {
-        return { ok: false, reason: 'bus-unavailable' }
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof DbusCallError ? error.reason : 'bus-unavailable',
+        }
       }
     }
     if (this.#state !== 'ready') return { ok: false, reason: 'bus-unavailable' }

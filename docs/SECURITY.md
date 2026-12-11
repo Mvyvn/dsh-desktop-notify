@@ -36,7 +36,7 @@ https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 - 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时先 `lstat` 拒绝符号链接（含 Windows 重解析点），再按描述符校验设备/文件标识与单一硬链接；POSIX 上还要求当前用户所有、权限 0600（宽松时 `fchmod` 收敛），Windows 上由状态目录 ACL 承担属主隔离。不符合的文件被替换而不是信任。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
 - `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
-- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
+- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，且只出现在一次 `302` 的 `Location` 中。SSE 投递的 `deepLink` 与 `navigate` 命令面向已连接的页面，使用裸 origin 深链，不携带入口令牌：页面已有会话，令牌在那里只是额外暴露面。`302` 无法做同样的区分——新标签页无法证明它的 Cookie 仍然有效，旧会话在宿主重启后失效时仍需入口令牌换会话——因此保留带凭据跳转，响应带 `cache-control: no-store` 与 `referrer-policy: no-referrer`。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
 
 ### 回环 URL 中的令牌
 
@@ -75,7 +75,7 @@ https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 
 ## 平台约束
 
-- Windows 原生后端在首次原生投递时向当前用户 HKCU 写入 AUMID 与兼容用的 `dsh-notify:` 协议注册；Toast 点击实际打开回环 `/dnotify/click`，不依赖该协议。注册内容不含通知正文或令牌，失败时按原生投递失败处理。
+- Windows 原生后端在首次原生投递时向当前用户 HKCU 写入 AUMID，并在后台注册兼容用的 `dsh-notify:` 协议；协议键写入 `Owner` 标记，发现属于其它程序时报告冲突而不覆盖，`/dnotify/uninstall-windows` 在确认后只删除本插件所有的键。宿主还把当前监听端口写入 `%LOCALAPPDATA%\dsh-desktop-notify\activate-port`，协议转发脚本只向该端口发送令牌，URI 端口不符即拒绝，避免任意页面借协议把令牌导向其它回环端口。无按钮通知只依赖 AUMID；协议注册失败不阻断显示，由 `/status` 报告 click 失败阶段。Web 运行时的 Toast 点击实际打开回环 `/dnotify/click`，不依赖该协议；桌面端 launch 为 `dsh://open`，宿主未注册该入口时 launch 记为 `unavailable`，Toast 显示但点击不生效。注册内容不含通知正文或令牌。
 - DSH Desktop 页面使用 `dsh-app://app`；Service Worker 不可用，页面不能聚焦隐藏窗口。桌面端设计为由宿主通过 `dsh://open` 抬窗，有页面时再通过 SSE 投递目标；无页面时只抬窗，点击链尚未真机验证。
 - 插件不伪造 Windows 前台权，不使用 `SendInput`、`ALT` 或 `AttachThreadInput`。
 - Firefox 通知兼容性偏好只由 Firefox on Windows 触发，并且只接受从宿主本机回环地址到达、没有 `X-Forwarded-For` 的请求；远程浏览器不写宿主 profile、不重启宿主 Firefox。宿主不是 Windows 时不扫描 Firefox profile。`user.js` 超过 1 MiB、是符号链接或读取失败时拒绝写入并保留原文件；符号链接的目标仍会被读取用于显示当前值，成功写入使用临时文件原子替换。

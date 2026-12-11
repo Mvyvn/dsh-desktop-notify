@@ -22,6 +22,8 @@ export interface SelfCheckInput {
   readonly swAsset: boolean
   readonly nativeBackend: string
   readonly nativeAvailable: boolean
+  /** The platform setting observed by the probe, when the backend read one. */
+  readonly nativeSetting?: string | null
   readonly entryUrl: boolean
 }
 
@@ -54,7 +56,11 @@ export function buildSelfCheck(input: SelfCheckInput): SelfCheckSnapshot {
     {
       name: 'native',
       ok: input.nativeBackend !== 'none' && input.nativeAvailable,
-      detail: `${input.nativeBackend}:${input.nativeAvailable ? 'available' : 'unavailable'}`,
+      detail: `${input.nativeBackend}:${input.nativeAvailable ? 'available' : 'unavailable'}${
+        input.nativeSetting === undefined || input.nativeSetting === null
+          ? ''
+          : `:${input.nativeSetting}`
+      }`,
     },
     {
       name: 'entry-url',

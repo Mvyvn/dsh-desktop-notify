@@ -50,6 +50,7 @@ import { createPageReportHandler } from './routes/pages.ts'
 import { createStartupReportHandler } from './routes/startup-report.ts'
 import { createStatusHandler } from './routes/status.ts'
 import { createSwHandler } from './routes/sw.ts'
+import { createUninstallWindowsHandler } from './routes/uninstall.ts'
 import { buildSelfCheck } from './self-check.ts'
 import { startSessions } from './sessions.ts'
 import { SseHub } from './sse-channel.ts'
@@ -197,17 +198,12 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
     },
   })
   let nativeAvailable = false
+  let nativeReason: string | null = null
   let nativeProbe: Promise<boolean> | undefined
   let nativeProbeFailedAt = 0
   const ensureNative = (): Promise<boolean> => {
     if (backend === null) return Promise.resolve(false)
     if (nativeAvailable) return Promise.resolve(true)
-    if (backend.kind === 'win32-toast') {
-      // Windows registers and shows in one helper invocation; a separate probe
-      // would add a second ~600ms PowerShell start to the first notification.
-      nativeAvailable = true
-      return Promise.resolve(true)
-    }
     if (nativeProbe !== undefined) return nativeProbe
     // A failed probe is retried only after a minute, on demand: a broken
     // backend must not spawn a helper per notification, and no timer polls it.
@@ -218,11 +214,13 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       .probe()
       .then((available) => {
         nativeAvailable = available
+        nativeReason = available ? null : (backend.unavailable?.() ?? 'probe-failed')
         if (!available) nativeProbeFailedAt = now()
         return available
       })
       .catch(() => {
         nativeProbeFailedAt = now()
+        nativeReason = 'probe-failed'
         return false
       })
       .finally(() => {
@@ -319,8 +317,15 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         seq: page.seq,
         lastSeenAgeMs: Math.max(0, now() - page.lastSeenMs),
       })),
-      native: { backend: backend?.kind ?? 'none', available: nativeAvailable },
+      native: {
+        backend: backend?.kind ?? 'none',
+        available: nativeAvailable,
+        click: backend?.clickStatus?.() ?? 'unsupported',
+        reason: nativeReason,
+        ...(backend?.describe?.() ?? {}),
+      },
       counters: metrics.snapshot(),
+      sseDropped: hub.dropped,
       selfCheck: selfCheckFacts(),
       entryUrl: entry.available,
       recentClicks: ledger.recent(),
@@ -341,6 +346,9 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       now,
     }),
     'startup-report': createStartupReportHandler(startupReporter),
+    'uninstall-windows': createUninstallWindowsHandler({
+      unregister: async () => (await backend?.unregister?.()) === true,
+    }),
     sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub, {
       onAttached: () => startupReporter.pageAttached(),
@@ -392,6 +400,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       swAsset: swAssetAvailable,
       nativeBackend: backend?.kind ?? 'none',
       nativeAvailable,
+      nativeSetting: backend?.describe?.().setting ?? null,
       entryUrl: entry.available,
     })
   }

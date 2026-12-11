@@ -27,7 +27,12 @@ const ARTIFACTS = {
 const failures = []
 for (const [metric, relative] of Object.entries(ARTIFACTS)) {
   const spec = budget.metrics?.[metric]
-  if (spec === undefined) continue
+  if (spec === undefined) {
+    // A missing budget used to skip the artifact silently, so deleting the
+    // metric disabled the check. Missing metrics are now a failure.
+    failures.push(`${metric}: absent from perf-budget.json`)
+    continue
+  }
   let raw
   try {
     raw = readFileSync(join(root, relative))

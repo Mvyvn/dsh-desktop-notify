@@ -44,6 +44,7 @@ export type RouteId =
   | 'status'
   | 'firefox-pref'
   | 'startup-report'
+  | 'uninstall-windows'
   | 'fallback'
 
 /**
@@ -135,6 +136,15 @@ export const ROUTES = [
   },
 
   {
+    id: 'uninstall-windows',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/uninstall-windows`,
+    method: 'POST',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
+  {
     id: 'fallback',
     kind: 'prefix',
     path: ROUTE_PREFIX,
@@ -196,6 +206,14 @@ export interface PageReport {
   readonly permission?: PagePermission
   /** False when a Firefox page still needs the compatibility preference. */
   readonly browserReady?: boolean
+  /**
+   * True once this page has held a delivery stream in its lifetime.
+   *
+   * A plugin restart empties the host registry; without this bit a page that
+   * was already open is indistinguishable from one that never connected, and
+   * the host would not ask it to rebuild the stream.
+   */
+  readonly resume?: boolean
   /**
    * True for a liveness beat rather than a user event.
    *
@@ -268,6 +286,22 @@ export interface PageStatus {
 export interface NativeStatus {
   readonly backend: 'win32-toast' | 'linux-dbus' | 'none'
   readonly available: boolean
+  /** Whether the native click path is registered; display does not depend on it. */
+  readonly click: 'ready' | 'pending' | 'failed' | 'unsupported'
+  /** Fixed reason the last availability probe failed, or `null`. */
+  readonly reason: string | null
+  /** Display identity, when a Windows backend resolved one. */
+  readonly identity?: { readonly aumid: string | null; readonly source: string | null } | null
+  /** The platform notification setting, when the backend read one. */
+  readonly setting?: string | null
+  /** Whether a toast click can reach the desktop app. */
+  readonly launch?: 'available' | 'unavailable' | 'unknown'
+  /** The last failed stage, when the backend recorded one. */
+  readonly lastError?: {
+    readonly stage: 'registration' | 'show' | 'history'
+    readonly code: string
+    readonly atMs: number
+  } | null
 }
 
 /** Lifetime counters in `/status`. */
@@ -311,6 +345,8 @@ export interface StatusSnapshot {
   readonly pages: readonly PageStatus[]
   readonly native: NativeStatus
   readonly counters: CounterSnapshot
+  /** Frames the SSE hub refused because one page stopped reading. */
+  readonly sseDropped: number
   readonly selfCheck: SelfCheckSnapshot
   readonly entryUrl: boolean
   readonly recentClicks: readonly RecentClick[]

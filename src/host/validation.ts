@@ -34,6 +34,7 @@ const PageReportSchema = z
       .optional()
       .default('granted'),
     browserReady: z.boolean().optional().default(true),
+    resume: z.boolean().optional().default(false),
     beat: z.boolean().optional().default(false),
   })
   .strict()

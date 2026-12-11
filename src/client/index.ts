@@ -26,7 +26,12 @@ import { isFirefoxOnWindows, readFirefoxPref } from './firefox-pref.ts'
 import type { NavigateOutcome } from './navigate.ts'
 import { createNavigationQueue } from './navigation-queue.ts'
 import { type NotificationRegistration, showDelivery } from './notify.ts'
-import { createPageNotifier, type PageNotifier } from './page-notify.ts'
+import {
+  createPageNotifier,
+  type PageNotificationFailure,
+  type PageNotifier,
+  pageLaneUnavailable,
+} from './page-notify.ts'
 import { installPermissionPrompt, watchPermission } from './permission-prompt.ts'
 import { createPresence, type Presence } from './presence.ts'
 import { postPageReport } from './report.ts'
@@ -38,6 +43,8 @@ import { parseNavigateMessage } from './sw-message.ts'
 
 const ACK_ENDPOINT = '/dnotify/ack'
 const SW_URL = '/dnotify/sw.js'
+/** How long the desktop page lane steps aside after a failed show. */
+const PAGE_LANE_RETRY_MS = 60_000
 const READY_TIMEOUT_MS = 3_000
 const ACK_TIMEOUT_MS = 1_500
 
@@ -89,6 +96,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
 
   let reportNow: () => void = () => undefined
   let browserReady = !isFirefoxOnWindows()
+  let pageLaneTimer: ReturnType<typeof setTimeout> | null = null
   /** Connections this page has held; the first one is the load-time report. */
   let helloCount = 0
   const tracker = createSessionTracker({
@@ -109,6 +117,9 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
     location,
     getSessionId: () => tracker.current(),
     getBrowserReady: () => browserReady,
+    // A page that already streamed is not a fresh visitor after a host
+    // restart; the bit lets the report ask for a rebuild.
+    getResume: () => helloCount > 0,
     // The beat keeps the delivery window open on the web host and carries
     // input for the silence decision in both runtimes.
     send: (report, keepalive) => {
@@ -119,6 +130,22 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
   })
   reportNow = () => {
     presence.reportNow()
+  }
+
+  const retirePageLane = (reason: PageNotificationFailure): void => {
+    // Desktop notifications prefer the page lane, so a surface that cannot
+    // construct one would swallow every delivery without a trace. Step aside
+    // for one retry window; the host falls back to the native backend while
+    // this page reports itself unable to present.
+    if (runtime !== 'desktop' || !pageLaneUnavailable(reason) || !browserReady) return
+    browserReady = false
+    reportNow()
+    if (pageLaneTimer !== null) clearTimeout(pageLaneTimer)
+    pageLaneTimer = setTimeout(() => {
+      pageLaneTimer = null
+      browserReady = true
+      reportNow()
+    }, PAGE_LANE_RETRY_MS)
   }
 
   if (
@@ -219,7 +246,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       void closeServiceWorkerNotifications()
     },
     onDelivery: (delivery: Delivery) => {
-      void presentDelivery(runtime, delivery, pageNotifier)
+      void presentDelivery(runtime, delivery, pageNotifier, retirePageLane)
     },
     onNavigate: (command) => {
       navigation.dispatch(command.target)
@@ -275,6 +302,7 @@ export function apply(rawCtx: unknown, ui?: { readonly react: unknown }): void {
       }
       window.removeEventListener('pagehide', closePageNotifications)
       stopPermissionReporting()
+      if (pageLaneTimer !== null) clearTimeout(pageLaneTimer)
       pageNotifier.closeAll()
     },
     'dsh-desktop-notify: browser half',
@@ -297,11 +325,13 @@ async function presentDelivery(
   runtime: Runtime,
   delivery: Delivery,
   pageNotifier: PageNotifier,
+  onUnavailable: (reason: PageNotificationFailure) => void,
 ): Promise<void> {
   // The page path keeps the click handler in the page. On desktop this is the
   // only path that can avoid opening a browser: Electron still shows the
   // Notification, but the click stays in the page and can switch the session.
   const pageResult = pageNotifier.show(delivery)
+  if (!pageResult.shown) onUnavailable(pageResult.reason)
   if (pageResult.shown || pageResult.reason !== 'show-failed') return
   if (runtime !== 'web') return
   const registration = await registrationWithin(READY_TIMEOUT_MS)

@@ -7,6 +7,7 @@ import {
   parseRestartOutput,
   restartFirefox,
   WINDOWS_SCRIPT,
+  windowsScript,
 } from '../../src/host/firefox-restart.ts'
 
 describe('restartFirefox', () => {
@@ -53,6 +54,17 @@ describe('restartFirefox', () => {
     expect(WINDOWS_SCRIPT).toContain('IsPathRooted($path)')
     expect(WINDOWS_SCRIPT).toContain('Test-Path -LiteralPath $path -PathType Leaf')
     expect(WINDOWS_SCRIPT).toContain('foreach ($window in $verified)')
+  })
+
+  it('leaves windows opened with another profile alone', () => {
+    expect(WINDOWS_SCRIPT).toContain('-profile')
+    expect(WINDOWS_SCRIPT).toContain('$targetProfile.TrimEnd([char]92)')
+    const script = windowsScript("C:\\Users\\O'Brien\\Profiles\\p1")
+    expect(script).toContain("C:\\Users\\O''Brien\\Profiles\\p1")
+    expect(script).not.toContain('__DDN_PROFILE__')
+    // The helper is a JavaScript template, so the PowerShell regex must still
+    // receive a real `\s` escape rather than the letter `s`.
+    expect(script).toContain('\\s)-profile\\s+')
   })
 
   it('passes profile and reopen URL as separate argv entries', () => {

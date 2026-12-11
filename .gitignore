@@ -27,3 +27,6 @@ Thumbs.db
 docs/v3/
 AGENTS.md
 .research/
+
+# Local analysis byproducts (documents, dependencies, raw evidence)
+temp/

@@ -13,6 +13,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, relative, resolve, sep } from 'node:path'
+import { importSpecs } from './check-layers-lib.mjs'
 
 const ROOT = resolve(process.argv[2] ?? 'src')
 
@@ -21,12 +22,12 @@ const ALLOWED = {
   domain: { local: ['domain', 'shared'], node: false, external: false },
   host: { local: ['host', 'domain', 'shared'], node: true, external: true },
   client: { local: ['client', 'shared'], node: false, external: false },
-  entry: { local: ['host'], node: false, external: false },
+  // The entry only re-exports the loader surface: host values and the shared
+  // API types the DSH shell consumes.
+  entry: { local: ['host', 'shared'], node: false, external: false },
 }
 
 const LAYER_DIRS = new Set(['shared', 'domain', 'host', 'client'])
-const IMPORT_RE = /(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g
-const DYNAMIC_RE = /import\(\s*['"]([^'"]+)['"]\s*\)/g
 
 const violations = []
 
@@ -78,53 +79,36 @@ function checkFile(file) {
   }
 
   const source = readFileSync(file, 'utf8')
-  const lines = source.split(/\r?\n/)
-  for (const [index, line] of lines.entries()) {
-    for (const match of line.matchAll(IMPORT_RE)) {
-      const target = classify(match[1], fileRel)
-      if (target.kind === 'local') {
-        if (!rule.local.includes(target.layer)) {
-          violations.push({
-            file: fileRel,
-            line: index + 1,
-            message: `${from} 不能 import ${target.layer}（${match[1]}）；把共享部分下移到 shared，或通过端口注入`,
-          })
-        }
-        continue
-      }
-      if (target.kind === 'node' && !rule.node) {
+  for (const { spec, line } of importSpecs(source)) {
+    const target = classify(spec, fileRel)
+    if (target.kind === 'local') {
+      if (!rule.local.includes(target.layer)) {
         violations.push({
           file: fileRel,
-          line: index + 1,
-          message: `${from} 不能 import node 内置模块（${match[1]}）；把 IO 放到 host 适配器`,
-        })
-        continue
-      }
-      if (target.kind === 'external' && !rule.external) {
-        violations.push({
-          file: fileRel,
-          line: index + 1,
-          message: `${from} 不能 import 三方包（${match[1]}）；通过 host 端口或 shared 纯类型隔离`,
-        })
-        continue
-      }
-      if (target.kind === 'outside') {
-        violations.push({
-          file: fileRel,
-          line: index + 1,
-          message: `import 越出 src：${match[1]}`,
+          line,
+          message: `${from} 不能 import ${target.layer}（${spec}）；把共享部分下移到 shared，或通过端口注入`,
         })
       }
+      continue
     }
-    for (const match of line.matchAll(DYNAMIC_RE)) {
-      const target = classify(match[1], fileRel)
-      if (target.kind === 'local' && !rule.local.includes(target.layer)) {
-        violations.push({
-          file: fileRel,
-          line: index + 1,
-          message: `${from} 不能动态 import ${target.layer}（${match[1]}）`,
-        })
-      }
+    if (target.kind === 'node' && !rule.node) {
+      violations.push({
+        file: fileRel,
+        line,
+        message: `${from} 不能 import node 内置模块（${spec}）；把 IO 放到 host 适配器`,
+      })
+      continue
+    }
+    if (target.kind === 'external' && !rule.external) {
+      violations.push({
+        file: fileRel,
+        line,
+        message: `${from} 不能 import 三方包（${spec}）；通过 host 端口或 shared 纯类型隔离`,
+      })
+      continue
+    }
+    if (target.kind === 'outside') {
+      violations.push({ file: fileRel, line, message: `import 越出 src：${spec}` })
     }
   }
 }

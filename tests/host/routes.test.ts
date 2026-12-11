@@ -13,6 +13,7 @@ import { type RouteHandlers, registerRoutes } from '../../src/host/routes/index.
 import { createPageReportHandler } from '../../src/host/routes/pages.ts'
 import { createStatusHandler } from '../../src/host/routes/status.ts'
 import { createSwHandler } from '../../src/host/routes/sw.ts'
+import { createUninstallWindowsHandler } from '../../src/host/routes/uninstall.ts'
 import { SseHub } from '../../src/host/sse-channel.ts'
 import type { StatusSnapshot } from '../../src/shared/contract.ts'
 import { asPageId } from '../../src/shared/ids.ts'
@@ -85,8 +86,9 @@ async function createWorld(): Promise<World> {
     runtime: 'web',
     startedAtMs: now,
     pages: [],
-    native: { backend: 'none', available: false },
+    native: { backend: 'none', available: false, click: 'unsupported', reason: null },
     counters: { deliveries: 0, browser: 0, native: 0, clicks: 0, dropped: 0 },
+    sseDropped: 0,
     selfCheck: { ok: true, checks: [] },
     entryUrl: false,
     recentClicks: [],
@@ -114,6 +116,7 @@ async function createWorld(): Promise<World> {
       logger: silentLogger,
       onAck,
     }),
+    'uninstall-windows': createUninstallWindowsHandler({ unregister: async () => true }),
   }
 
   const ctx: HostContext = {
@@ -278,6 +281,23 @@ describe('route admission', () => {
     const response = await fetch(`${w.base}/dnotify/status`, { method: 'POST', headers: owner })
     expect(response.status).toBe(405)
     expect(response.headers.get('allow')).toBe('GET')
+  })
+
+  it('requires an explicit confirmation before unregistering', async () => {
+    const w = await world()
+    const missing = await fetch(`${w.base}/dnotify/uninstall-windows`, {
+      method: 'POST',
+      headers: { ...ownerClient, 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(missing.status).toBe(400)
+    const confirmed = await fetch(`${w.base}/dnotify/uninstall-windows`, {
+      method: 'POST',
+      headers: { ...ownerClient, 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    })
+    expect(confirmed.status).toBe(200)
+    expect(await confirmed.json()).toEqual({ removed: true })
   })
 })
 

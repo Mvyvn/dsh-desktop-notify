@@ -178,10 +178,44 @@ describe('createEventStream', () => {
     stream.dispose()
   })
 
-  it('does not retry after a bye frame', async () => {
+  it('reconnects after a shutdown bye once the host comes back', async () => {
+    let calls = 0
+    const fetchImpl = vi.fn(async () => {
+      calls += 1
+      if (calls === 1) {
+        return new Response(streamOf('event: bye\ndata: {"reason":"shutdown"}\n\n'), {
+          status: 200,
+        })
+      }
+      return new Response(
+        streamOf(
+          'event: hello\ndata: {"pageId":"p_0123456789abcdef","serverTimeMs":1,"deliverySeq":0}\n\n',
+        ),
+        { status: 200 },
+      )
+    })
+    const stream = createEventStream({
+      pageId: 'p_0123456789abcdef',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      document: new FakeDocument() as unknown as Document,
+      window: new FakeWindow() as unknown as Window,
+      onDelivery: () => undefined,
+      retryDelayMs: 5,
+    })
+    stream.start()
+    await vi.waitFor(
+      () => {
+        expect(fetchImpl).toHaveBeenCalledTimes(2)
+      },
+      { timeout: 3_000 },
+    )
+    stream.dispose()
+  })
+
+  it('does not retry after a replacement bye', async () => {
     const fetchImpl = vi.fn(
       async () =>
-        new Response(streamOf('event: bye\ndata: {"reason":"shutdown"}\n\n'), { status: 200 }),
+        new Response(streamOf('event: bye\ndata: {"reason":"replaced"}\n\n'), { status: 200 }),
     )
     const stream = createEventStream({
       pageId: 'p_0123456789abcdef',
@@ -196,6 +230,9 @@ describe('createEventStream', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(1)
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    stream.reconnect()
+    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     stream.dispose()
   })
@@ -257,7 +294,37 @@ describe('createEventStream', () => {
     stream.dispose()
   })
 
-  it('rebuilds the stream on the host request after the retries are spent', async () => {
+  it('keeps retrying with the ladder well past the old nine-second window', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }))
+      const stream = createEventStream({
+        pageId: 'p_0123456789abcdef',
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        document: new FakeDocument() as unknown as Document,
+        window: new FakeWindow() as unknown as Window,
+        onDelivery: () => undefined,
+      })
+      stream.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(fetchImpl).toHaveBeenCalledTimes(4)
+      // 1s + 2s + 5s + 10s = 18s, beyond the old three-attempt ceiling.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fetchImpl).toHaveBeenCalledTimes(5)
+      stream.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rebuilds the stream on the host request while it is still retrying', async () => {
     const fetchImpl = vi.fn(async () => new Response(null, { status: 503 }))
     const stream = createEventStream({
       pageId: 'p_0123456789abcdef',
@@ -265,24 +332,24 @@ describe('createEventStream', () => {
       document: new FakeDocument() as unknown as Document,
       window: new FakeWindow() as unknown as Window,
       onDelivery: () => undefined,
-      retryDelayMs: 5,
+      retryDelaysMs: [5, 5, 5, 5, 5, 5],
     })
     stream.start()
     await vi.waitFor(() => {
-      // The initial attempt and its three single-shot retries.
-      expect(fetchImpl).toHaveBeenCalledTimes(4)
+      expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(6)
     })
+    const before = fetchImpl.mock.calls.length
     stream.reconnect()
     await vi.waitFor(() => {
-      expect(fetchImpl).toHaveBeenCalledTimes(5)
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(before)
     })
     stream.dispose()
   })
 
-  it('does not resurrect a stream the host ended', async () => {
+  it('does not resurrect a stream replaced by another tab', async () => {
     const fetchImpl = vi.fn(
       async () =>
-        new Response(streamOf('event: bye\ndata: {"reason":"shutdown"}\n\n'), { status: 200 }),
+        new Response(streamOf('event: bye\ndata: {"reason":"replaced"}\n\n'), { status: 200 }),
     )
     const stream = createEventStream({
       pageId: 'p_0123456789abcdef',

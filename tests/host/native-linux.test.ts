@@ -376,6 +376,22 @@ describe('D-Bus wire codec', () => {
     })
   })
 
+  // A method call to /x with an extension header field (code 200) whose value
+  // is the string "abc". Unknown fields must be skipped, not rejected.
+  const GOLDEN_UNKNOWN_HEADER = Buffer.from(
+    '6c01000100000000010000001c000000' +
+      '01016f00020000002f7800' +
+      '0000000000' +
+      'c80173000300000061626300' +
+      '00000000',
+    'hex',
+  )
+
+  it('ignores an unknown header field with a valid value', () => {
+    const { message } = decodeFrame(GOLDEN_UNKNOWN_HEADER)
+    expect(message).toMatchObject({ kind: 'method-call', serial: 1, path: '/x' })
+  })
+
   it('decodes a hand-assembled uint32-length string array', () => {
     const { message } = decodeFrame(GOLDEN_STRING_ARRAY_RETURN)
     expect(message.signature).toBe('as')
@@ -642,7 +658,7 @@ describe('Linux D-Bus backend', () => {
     })
     await expect(backend.probe()).resolves.toBe(false)
     expect(connects).toBe(0)
-    await expect(backend.show(ITEM)).resolves.toEqual({ ok: false, reason: 'bus-unavailable' })
+    await expect(backend.show(ITEM)).resolves.toEqual({ ok: false, reason: 'no-address' })
   })
 
   it('returns false for an unsupported address without opening a transport', async () => {
@@ -900,6 +916,23 @@ describe('Linux D-Bus backend', () => {
     expect(notify.body[4]).toBe('cd')
     fake.reply(notify, 'u', [1])
     await expect(show).resolves.toEqual({ ok: true })
+  })
+
+  it('lets a second show wait for the in-flight connection instead of failing', async () => {
+    const h = createHarness()
+    const first = h.backend.show(ITEM)
+    const second = h.backend.show({ ...ITEM, deliveryId: 'd_0000000000000002' })
+    const fake = await fakeAt(h, 0)
+    await pumpHandshake(fake)
+    const one = await fake.nextFrame()
+    const two = await fake.nextFrame()
+    expect(one.member).toBe('Notify')
+    expect(two.member).toBe('Notify')
+    fake.reply(one, 'u', [1])
+    fake.reply(two, 'u', [2])
+    await expect(first).resolves.toEqual({ ok: true })
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(h.addresses).toHaveLength(1)
   })
 
   it('routes concurrent notifications by reply serial and notification id', async () => {

@@ -98,7 +98,9 @@ export function createActivator(deps: ActivatorDeps): Activator {
     const command: NavigateCommand = {
       clickId,
       target,
-      deepLink: deps.entry.deepLink(target),
+      // The attached page already holds a session; the entry credential only
+      // exists for tabs that have none.
+      deepLink: deps.entry.pageDeepLink(target),
       atMs: deps.now(),
     }
     if (!deps.hub.sendNavigate(decision.pageId, command)) {

@@ -111,6 +111,14 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
         return null
       }
     }
+    /** A navigate command reaches a page that already holds a session. */
+    const pageLink = (): string | null => {
+      try {
+        return deps.entry.pageDeepLink(target)
+      } catch {
+        return null
+      }
+    }
     const plan = planActivation(target, deps.registry.deliveryPages())
     switch (plan.kind) {
       case 'ignore':
@@ -143,7 +151,8 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
       }
       case 'deliver': {
         const link = deepLink()
-        if (link === null) {
+        const navigationLink = pageLink()
+        if (link === null || navigationLink === null) {
           release()
           record('open-failed')
           sendProblem(res, 'internal', '打开目标失败，详情见宿主日志。', '/dnotify/click')
@@ -152,7 +161,7 @@ export function createClickHandler(deps: ClickRouteDeps): WebRouteLike['handler'
         const delivered = deps.hub.sendNavigate(plan.pageId, {
           clickId,
           target,
-          deepLink: link,
+          deepLink: navigationLink,
           atMs: deps.now(),
         })
         if (!delivered) {

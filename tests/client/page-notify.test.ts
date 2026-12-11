@@ -2,7 +2,11 @@
 // Copyright (C) 2026 苏拾柒 and 沐云Mvyvn
 
 import { describe, expect, it, vi } from 'vitest'
-import { createPageNotifier, type PageNotificationCtor } from '../../src/client/page-notify.ts'
+import {
+  createPageNotifier,
+  type PageNotificationCtor,
+  pageLaneUnavailable,
+} from '../../src/client/page-notify.ts'
 import type { Delivery } from '../../src/shared/contract.ts'
 
 const delivery: Delivery = {
@@ -96,6 +100,13 @@ describe('createPageNotifier', () => {
     })
     expect(notifier.show(delivery)).toEqual({ shown: false, reason: 'show-failed' })
     expect(notifier.active).toBe(0)
+  })
+
+  it('treats a missing surface or a constructor failure as unusable', () => {
+    expect(pageLaneUnavailable('show-failed')).toBe(true)
+    expect(pageLaneUnavailable('unsupported')).toBe(true)
+    expect(pageLaneUnavailable('permission-denied')).toBe(false)
+    expect(pageLaneUnavailable('permission-default')).toBe(false)
   })
 
   it('evicts the oldest notification at the active bound and closes all on demand', () => {

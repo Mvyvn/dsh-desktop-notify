@@ -181,6 +181,16 @@ describe('createNotifier', () => {
     expect(item.activationUrl).toBe('dsh://open')
   })
 
+  it('shows without a launch when the desktop entrance is missing', async () => {
+    const test = setup('desktop')
+    ;(test.backend as NotificationBackend & { launchStatus: () => 'unavailable' }).launchStatus =
+      () => 'unavailable'
+    const outcome = await test.notifier.notify(intent)
+    expect(outcome).toEqual({ lane: 'native', delivered: true })
+    const item = test.backend.show.mock.calls[0]?.[0] as { activationUrl: string | null }
+    expect(item.activationUrl).toBeNull()
+  })
+
   it('drops a failed browser write instead of falling back to native', async () => {
     const test = setup()
     attach(test.registry, 'session-b')

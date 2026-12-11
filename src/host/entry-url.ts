@@ -203,6 +203,18 @@ export class EntryUrlCapture {
     return buildDeepLink(base, target)
   }
 
+  /**
+   * Build a deep link that never carries the entry credential.
+   *
+   * Use this for a consumer that is already authenticated — a page holding a
+   * delivery stream, or a navigation command for one. The credential only
+   * exists to mint a session for a browser tab that has none; once a cookie is
+   * present it is pure exposure in history and page memory.
+   */
+  pageDeepLink(target: ClickTarget): string {
+    return buildDeepLink(`${this.origin()}/`, target)
+  }
+
   /** Drop the captured credential, for disposal and tests. */
   reset(): void {
     this.captured = undefined
