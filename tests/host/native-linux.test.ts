@@ -642,7 +642,7 @@ describe('Linux D-Bus backend', () => {
     })
     await expect(backend.probe()).resolves.toBe(false)
     expect(connects).toBe(0)
-    await expect(backend.show(ITEM)).resolves.toEqual({ ok: false, reason: 'bus-unavailable' })
+    await expect(backend.show(ITEM)).resolves.toEqual({ ok: false, reason: 'no-address' })
   })
 
   it('returns false for an unsupported address without opening a transport', async () => {
@@ -900,6 +900,23 @@ describe('Linux D-Bus backend', () => {
     expect(notify.body[4]).toBe('cd')
     fake.reply(notify, 'u', [1])
     await expect(show).resolves.toEqual({ ok: true })
+  })
+
+  it('lets a second show wait for the in-flight connection instead of failing', async () => {
+    const h = createHarness()
+    const first = h.backend.show(ITEM)
+    const second = h.backend.show({ ...ITEM, deliveryId: 'd_0000000000000002' })
+    const fake = await fakeAt(h, 0)
+    await pumpHandshake(fake)
+    const one = await fake.nextFrame()
+    const two = await fake.nextFrame()
+    expect(one.member).toBe('Notify')
+    expect(two.member).toBe('Notify')
+    fake.reply(one, 'u', [1])
+    fake.reply(two, 'u', [2])
+    await expect(first).resolves.toEqual({ ok: true })
+    await expect(second).resolves.toEqual({ ok: true })
+    expect(h.addresses).toHaveLength(1)
   })
 
   it('routes concurrent notifications by reply serial and notification id', async () => {
