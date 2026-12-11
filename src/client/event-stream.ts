@@ -6,10 +6,10 @@
  *
  * `EventSource` cannot send `X-DDN-Client`, so the stream is a fetch with a
  * streaming reader and a small SSE parser. Reconnection is event-driven:
- * `online` and a visible tab retry at once, and a bounded backoff retries a
- * failed connection. A host shutdown is not a final state: the plugin may be
- * reloaded, so the page keeps retrying with a growing delay instead of staying
- * dead until the user reloads. There is no recurring poll.
+ * `online` and a visible tab retry at once, and a capped backoff retries a
+ * failed connection without turning the page into a busy loop. A host shutdown
+ * is not a final state: the plugin may be reloaded, so the page keeps retrying
+ * until real traffic resumes. There is no recurring poll.
  */
 
 import type { Delivery, HelloData, NavigateCommand } from '../shared/contract.ts'
@@ -170,15 +170,18 @@ export interface EventStreamOptions {
   readonly onState?: (state: 'open' | 'closed') => void
   /** A keepalive comment arrived; the page answers with a presence beat. */
   readonly onPing?: () => void
+  /** First retry delay; later retries follow the built-in capped ladder. */
   readonly retryDelayMs?: number
+  /** Replaces the whole retry ladder; exposed for tests. */
+  readonly retryDelaysMs?: readonly number[]
 }
 
 /**
- * Delays for reconnect attempts after a host shutdown. A reloaded plugin comes
- * back within a few seconds; the longer steps cover a real host restart without
- * turning a page into a poller.
+ * Reconnect delays after a failed or dropped stream. A host restart commonly
+ * takes longer than the old three attempts; the ladder starts fast and caps at
+ * one attempt per minute so a dead host never becomes a busy loop.
  */
-const SHUTDOWN_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000] as const
+const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000, 60_000] as const
 
 /** The running stream. */
 export interface EventStream {
@@ -193,7 +196,8 @@ export interface EventStream {
 export function createEventStream(options: EventStreamOptions): EventStream {
   const endpoint = options.endpoint ?? '/dnotify/events'
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
-  const retryDelayMs = options.retryDelayMs ?? 3_000
+  const retryDelayMs = options.retryDelayMs ?? 1_000
+  const retryLadder = options.retryDelaysMs ?? [retryDelayMs, ...RETRY_DELAYS_MS]
   let controller: AbortController | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let listening = false
@@ -203,8 +207,6 @@ export function createEventStream(options: EventStreamOptions): EventStream {
   let open = false
   let connectSeq = 0
   let failures = 0
-  /** Consecutive shutdown-driven reconnects; resets once a stream opens. */
-  let shutdownRetries = 0
 
   const clearRetry = (): void => {
     if (retryTimer !== undefined) {
@@ -215,12 +217,7 @@ export function createEventStream(options: EventStreamOptions): EventStream {
 
   const scheduleRetry = (): void => {
     if (disposed || stopped || retryTimer !== undefined) return
-    const delay =
-      shutdownRetries === 0
-        ? retryDelayMs
-        : (SHUTDOWN_RETRY_DELAYS_MS[
-            Math.min(shutdownRetries, SHUTDOWN_RETRY_DELAYS_MS.length) - 1
-          ] ?? retryDelayMs)
+    const delay = retryLadder[Math.min(failures, retryLadder.length - 1)] ?? retryDelayMs
     retryTimer = setTimeout(() => {
       retryTimer = undefined
       void connect()
@@ -248,7 +245,6 @@ export function createEventStream(options: EventStreamOptions): EventStream {
         // recoverable while backing off, so a reload reconnects on its own.
         stopped = false
         failures = 0
-        shutdownRetries += 1
         scheduleRetry()
       }
       options.onBye?.(reason)
@@ -256,10 +252,9 @@ export function createEventStream(options: EventStreamOptions): EventStream {
     }
     if (message.event !== 'deliver' && message.event !== 'navigate') return
     // Real traffic proves the host is serving again; only then clear the
-    // shutdown backoff. A bare `hello` does not, because a host can accept and
+    // retry ladder. A bare `hello` does not, because a host can accept and
     // drop a connection without ever delivering anything.
     failures = 0
-    shutdownRetries = 0
     let parsed: unknown
     try {
       parsed = JSON.parse(message.data)
@@ -316,16 +311,12 @@ export function createEventStream(options: EventStreamOptions): EventStream {
         open = false
         options.onState?.('closed')
       }
-      // Three single-shot retries cover an ordinary outage; after that only a
-      // browser online event or a visible tab reconnects. A shutdown has its
-      // own bounded backoff, because the plugin is expected to come back.
+      // Keep retrying with the capped ladder. A host restart, a sleeping laptop
+      // or a flaky network all recover without the user reloading the page;
+      // real traffic resets the ladder, and one attempt per minute bounds cost.
       if (!disposed && !stopped) {
-        if (shutdownRetries > 0) {
-          if (shutdownRetries < SHUTDOWN_RETRY_DELAYS_MS.length) scheduleRetry()
-        } else if (failures < 3) {
-          failures += 1
-          scheduleRetry()
-        }
+        scheduleRetry()
+        failures += 1
       }
     }
   }
@@ -333,13 +324,11 @@ export function createEventStream(options: EventStreamOptions): EventStream {
   const onOnline = (): void => {
     if (stopped) return
     failures = 0
-    shutdownRetries = 0
     void connect()
   }
   const onVisibility = (): void => {
     if (options.document.visibilityState !== 'visible' || stopped) return
     failures = 0
-    shutdownRetries = 0
     void connect()
   }
 
@@ -359,10 +348,10 @@ export function createEventStream(options: EventStreamOptions): EventStream {
     },
     reconnect() {
       // Asked for by the host, which can see that this page holds no stream
-      // long after the local retries are spent. A stream the host ended on
+      // while the page itself is still retrying. A stream the host ended on
       // purpose (`bye: replaced`, 401) is not resurrected here.
       if (disposed || stopped || connecting || open) return
-      shutdownRetries = 0
+      failures = 0
       void connect()
     },
     dispose() {
