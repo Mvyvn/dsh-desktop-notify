@@ -36,7 +36,7 @@ https://github.com/YunAxis/dsh-desktop-notify/security/advisories/new
 - 令牌密钥保存在 DSH 状态目录，权限 0600；不进入日志、通知、账本或配置。读取时先 `lstat` 拒绝符号链接（含 Windows 重解析点），再按描述符校验设备/文件标识与单一硬链接；POSIX 上还要求当前用户所有、权限 0600（宽松时 `fchmod` 收敛），Windows 上由状态目录 ACL 承担属主隔离。不符合的文件被替换而不是信任。
 - 数据路由要求 DSH Peer、同源来源与自定义请求头。跨站表单不能设置自定义头；跨站 fetch 触发预检，而插件不返回 CORS 头。
 - `desktopNotify` 是进程内 Cordis 服务，不暴露 HTTP；插件页「对外 API」关闭后服务仍可读，但推送被拒绝。
-- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，只出现在一次 302 的 `Location` 中。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
+- Web 无页面激活需要 DSH 的已认证入口；入口令牌是进程级完整访问凭据，只存内存，且只出现在一次 `302` 的 `Location` 中。SSE 投递的 `deepLink` 与 `navigate` 命令面向已连接的页面，使用裸 origin 深链，不携带入口令牌：页面已有会话，令牌在那里只是额外暴露面。`302` 无法做同样的区分——新标签页无法证明它的 Cookie 仍然有效，旧会话在宿主重启后失效时仍需入口令牌换会话——因此保留带凭据跳转，响应带 `cache-control: no-store` 与 `referrer-policy: no-referrer`。插件晚加载时从根路径 `?token=` 交换补捕获，但请求本身不是凭据：只有未携带 DSH 会话 Cookie 的请求、且宿主以 2xx/3xx 结束该响应，才提升为入口基址；401 或中断的连接不生效。
 
 ### 回环 URL 中的令牌
 

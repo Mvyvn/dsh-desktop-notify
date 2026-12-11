@@ -225,7 +225,10 @@ function sendBrowser(
 ): NotifyOutcome {
   let deepLink: string
   try {
-    deepLink = deps.entry.deepLink(intent.target)
+    // The page that receives this delivery already holds a session; putting
+    // the process entry credential into its history or service-worker data
+    // would only widen the exposure window.
+    deepLink = deps.entry.pageDeepLink(intent.target)
   } catch {
     deps.metrics.increment('dropped')
     deps.log.warn({ reason: 'origin-unavailable' }, 'delivery.browser-dropped')
