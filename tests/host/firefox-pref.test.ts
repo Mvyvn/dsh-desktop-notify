@@ -134,6 +134,19 @@ describe('Firefox preference manager', () => {
     })
   })
 
+  it('removes a later assignment when writing so its own line stays effective', async () => {
+    const { root, user } = await fixture(true)
+    const pref = manager(root)
+    pref.apply('set')
+    const text = await readFile(user, 'utf8')
+    await writeFile(user, `${text}\nuser_pref("${FIREFOX_NOTIFICATION_PREF}", true);\n`)
+    expect(pref.status().configured).toBe(false)
+    expect(pref.apply('set').error).toBeUndefined()
+    const after = await readFile(user, 'utf8')
+    expect(after.split(`user_pref("${FIREFOX_NOTIFICATION_PREF}"`)).toHaveLength(2)
+    expect(pref.status()).toMatchObject({ configured: true, managed: true, value: false })
+  })
+
   it('refuses to overwrite a user.js it cannot read safely', async () => {
     const { root, user } = await fixture(true)
     const big = `//${'x'.repeat(1024 * 1024)}`

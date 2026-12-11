@@ -267,6 +267,17 @@ function prefPattern(): RegExp {
   )
 }
 
+/**
+ * Every assignment of the notification preference, including trailing
+ * whitespace and the line break, so stripping leaves no blank residue.
+ */
+function prefLinePattern(): RegExp {
+  return new RegExp(
+    `^[\\t ]*user_pref\\("${FIREFOX_NOTIFICATION_PREF.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}",\\s*(?:true|false)\\);?[\\t ]*\\r?\\n?`,
+    'gm',
+  )
+}
+
 function readPref(text: string | null): boolean | null {
   if (text === null) return null
   const pattern = prefPattern()
@@ -345,10 +356,20 @@ function writeBlock(path: string, value: boolean): FirefoxPrefError | null {
   // status still reports its value, but a write would silently break the link.
   if (current.symlink) return 'user-js-symlink'
   const pattern = blockPattern()
-  const present = pattern.test(current.text)
   const block = `${BLOCK_START}\nuser_pref("${FIREFOX_NOTIFICATION_PREF}", ${value ? 'true' : 'false'});\n${BLOCK_END}`
-  if (present) return replaceAtomically(path, current.text.replace(pattern, `\n${block}\n`))
-  return replaceAtomically(path, `${current.text.replace(/\s*$/, '')}\n\n${block}\n`)
+  // Firefox applies every `user_pref` line in file order, so a later line
+  // would silently win over our block. Strip the managed block and every
+  // other assignment before appending the single line that must be last.
+  const withoutBlock = pattern.test(current.text)
+    ? current.text.replace(pattern, '\n')
+    : current.text
+  const body = withoutBlock.replace(prefLinePattern(), '').replace(/\s*$/, '')
+  const next = body === '' ? `${block}\n` : `${body}\n\n${block}\n`
+  // A write counts as successful only when reading the result back shows the
+  // requested value as effective; otherwise leave the file untouched.
+  const written = effectiveUserPref(next)
+  if (!written.managed || written.value !== value) return 'user-js-write-failed'
+  return replaceAtomically(path, next)
 }
 
 function snapshotOf(
