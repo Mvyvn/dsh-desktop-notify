@@ -223,10 +223,9 @@ export class ConsumedStore {
   private compact(): void {
     const path = this.path
     if (path === undefined) return
-    const body =
-      [...this.entries]
-        .map(([jti, expiresAtMs]) => JSON.stringify({ j: jti, e: expiresAtMs }))
-        .join('\n') + '\n'
+    const body = `${[...this.entries]
+      .map(([jti, expiresAtMs]) => JSON.stringify({ j: jti, e: expiresAtMs }))
+      .join('\n')}\n`
     const temporary = `${path}.${process.pid}.${String(++temporaryCounter)}.tmp`
     try {
       writeFileSync(temporary, body, { mode: 0o600, flag: 'wx' })

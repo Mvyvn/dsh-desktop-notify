@@ -156,6 +156,7 @@ describe('plugin load', () => {
       '/dnotify/startup-report',
       '/dnotify/status',
       '/dnotify/sw.js',
+      '/dnotify/uninstall-windows',
     ])
     expect(test.routes.some((route) => route.kind === 'prefix' && route.auth === 'deny')).toBe(true)
     expect(test.logs).toContain('plugin.started')

@@ -44,6 +44,7 @@ export type RouteId =
   | 'status'
   | 'firefox-pref'
   | 'startup-report'
+  | 'uninstall-windows'
   | 'fallback'
 
 /**
@@ -134,6 +135,15 @@ export const ROUTES = [
     clientHeader: true,
   },
 
+  {
+    id: 'uninstall-windows',
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/uninstall-windows`,
+    method: 'POST',
+    auth: 'required',
+    token: false,
+    clientHeader: true,
+  },
   {
     id: 'fallback',
     kind: 'prefix',
@@ -323,6 +333,8 @@ export interface StatusSnapshot {
   readonly pages: readonly PageStatus[]
   readonly native: NativeStatus
   readonly counters: CounterSnapshot
+  /** Frames the SSE hub refused because one page stopped reading. */
+  readonly sseDropped: number
   readonly selfCheck: SelfCheckSnapshot
   readonly entryUrl: boolean
   readonly recentClicks: readonly RecentClick[]

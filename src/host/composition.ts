@@ -50,6 +50,7 @@ import { createPageReportHandler } from './routes/pages.ts'
 import { createStartupReportHandler } from './routes/startup-report.ts'
 import { createStatusHandler } from './routes/status.ts'
 import { createSwHandler } from './routes/sw.ts'
+import { createUninstallWindowsHandler } from './routes/uninstall.ts'
 import { buildSelfCheck } from './self-check.ts'
 import { startSessions } from './sessions.ts'
 import { SseHub } from './sse-channel.ts'
@@ -323,6 +324,7 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
         reason: nativeReason,
       },
       counters: metrics.snapshot(),
+      sseDropped: hub.dropped,
       selfCheck: selfCheckFacts(),
       entryUrl: entry.available,
       recentClicks: ledger.recent(),
@@ -343,6 +345,9 @@ export async function compose(ctx: HostContext, config: PluginConfig): Promise<C
       now,
     }),
     'startup-report': createStartupReportHandler(startupReporter),
+    'uninstall-windows': createUninstallWindowsHandler({
+      unregister: async () => (await backend?.unregister?.()) === true,
+    }),
     sw: createSwHandler(swLoader, logger),
     events: createEventsHandler(registry, hub, {
       onAttached: () => startupReporter.pageAttached(),

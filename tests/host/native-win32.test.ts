@@ -120,6 +120,10 @@ function createFakeOs(options: FakeOsOptions = {}): FakeOs {
           stdout: `\r\n${query.key}\r\n    ${query.name}    REG_SZ    ${data}\r\n\r\n`,
         }
       }
+      if (request.args[0] === 'delete') {
+        values.delete(request.args[1] ?? '')
+        return { kind: 'ok', code: 0, stdout: '' }
+      }
       if (request.args.includes('-Probe')) {
         return options.probe ?? { kind: 'ok', code: 0, stdout: options.toastSetting ?? 'Enabled' }
       }
@@ -269,7 +273,13 @@ describe('registry plan', () => {
     const writes = registryWrites(scriptPath)
     expect(writes).not.toBeNull()
     const plan = writes ?? []
-    expect(plan.map((write) => write.key)).toEqual([AUMID_KEY, SCHEME_KEY, SCHEME_KEY, COMMAND_KEY])
+    expect(plan.map((write) => write.key)).toEqual([
+      AUMID_KEY,
+      SCHEME_KEY,
+      SCHEME_KEY,
+      SCHEME_KEY,
+      COMMAND_KEY,
+    ])
     expect(plan[0]).toEqual({
       key: AUMID_KEY,
       value: 'DisplayName',
@@ -277,7 +287,8 @@ describe('registry plan', () => {
     })
     expect(plan[1]).toEqual({ key: SCHEME_KEY, value: null, data: 'URL:dsh-notify Protocol' })
     expect(plan[2]).toEqual({ key: SCHEME_KEY, value: 'URL Protocol', data: '' })
-    expect(plan[3]?.data).toContain(`-File "${scriptPath}" "%1"`)
+    expect(plan[3]).toEqual({ key: SCHEME_KEY, value: 'Owner', data: 'yunaxis:dsh-desktop-notify' })
+    expect(plan[4]?.data).toContain(`-File "${scriptPath}" "%1"`)
   })
 
   it('renders reg.exe arguments as an argument array, not a shell line', () => {
@@ -499,6 +510,32 @@ describe('win32 toast backend', () => {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     expect(adds()).toBe(3)
+    await backend.dispose()
+  })
+
+  it('does not overwrite a protocol key owned by another program', async () => {
+    const os = createFakeOs()
+    os.values.set(SCHEME_KEY, new Map([['Owner', 'another-app']]))
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(backend.probe()).resolves.toBe(true)
+    expect(backend.clickStatus?.()).toBe('failed')
+    expect(os.values.get(SCHEME_KEY)?.get('Owner')).toBe('another-app')
+    await backend.dispose()
+  })
+
+  it('unregisters only a protocol key it owns', async () => {
+    const os = createFakeOs()
+    os.values.set(SCHEME_KEY, new Map([['Owner', 'another-app']]))
+    const foreign = createWin32ToastBackend({ platform: 'win32', processes: os.runner })
+    await expect(foreign.unregister()).resolves.toBe(false)
+    expect(os.values.has(SCHEME_KEY)).toBe(true)
+    await foreign.dispose()
+
+    const own = createFakeOs()
+    const backend = createWin32ToastBackend({ platform: 'win32', processes: own.runner })
+    await expect(backend.probe()).resolves.toBe(true)
+    await expect(backend.unregister()).resolves.toBe(true)
+    expect(own.values.has(SCHEME_KEY)).toBe(false)
     await backend.dispose()
   })
 

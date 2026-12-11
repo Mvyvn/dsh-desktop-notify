@@ -55,6 +55,13 @@ const CLEAR_TIMEOUT_MS = 3_000
 /** Protocol the toast launch uses; the handler is a fixed PowerShell command. */
 const CLICK_SCHEME = 'dsh-notify'
 
+/**
+ * Marks the protocol key as ours. Written with every registration and required
+ * before an uninstall deletes the key, so a same-named key owned by another
+ * program is reported instead of overwritten or removed.
+ */
+const REGISTRY_OWNER = 'yunaxis:dsh-desktop-notify'
+
 /** Longest activation URL accepted into a toast; keeps the registry value and XML bounded. */
 const ACTIVATION_URL_MAX = 2048
 
@@ -360,6 +367,7 @@ export function clickWrites(scriptPath: string): readonly RegistryWrite[] | null
   return [
     { key: schemeKey, value: null, data: `URL:${CLICK_SCHEME} Protocol` },
     { key: schemeKey, value: 'URL Protocol', data: '' },
+    { key: schemeKey, value: 'Owner', data: REGISTRY_OWNER },
     { key: `${schemeKey}\\shell\\open\\command`, value: null, data: command },
   ]
 }
@@ -480,6 +488,8 @@ class Win32ToastBackend implements NotificationBackend {
   private click: Promise<boolean> | undefined
   /** When the last click registration failed; a retry waits out the window. */
   private clickFailedAt = 0
+  /** The protocol key is owned by another program; registration must not adopt it. */
+  private clickConflicted = false
   /** Why the last probe failed; exposed through `/status` while it stays down. */
   private unavailableReason: string | null = null
   private probeSucceeded = false
@@ -554,6 +564,7 @@ class Win32ToastBackend implements NotificationBackend {
 
   clickStatus(): ClickStatus {
     if (this.platform !== 'win32') return 'unsupported'
+    if (this.clickConflicted) return 'failed'
     if (this.clickOk) return 'ready'
     if (this.clickFailedAt !== 0) return 'failed'
     return 'pending'
@@ -706,7 +717,52 @@ class Win32ToastBackend implements NotificationBackend {
     if (!existsSync(scriptPath)) return false
     const writes = clickWrites(scriptPath)
     if (writes === null) return false
+    if (!(await this.ownsClickKey())) return false
     return this.writeValues(writes)
+  }
+
+  /**
+   * A key carrying another program's owner is left untouched: overwriting it
+   * would break that program's links, and an uninstall would delete its key.
+   */
+  private async ownsClickKey(): Promise<boolean> {
+    const outcome = await this.runProcess({
+      file: this.regPath,
+      args: regQueryArgs(`HKCU\\Software\\Classes\\${CLICK_SCHEME}`, 'Owner'),
+      timeoutMs: REGISTRY_TIMEOUT_MS,
+    })
+    if (outcome.kind !== 'ok') {
+      this.clickConflicted = false
+      return true
+    }
+    const owner = parseRegQueryValue(outcome.stdout, 'Owner')
+    this.clickConflicted = owner !== null && owner !== REGISTRY_OWNER
+    return !this.clickConflicted
+  }
+
+  /**
+   * Delete the protocol key this plugin owns.
+   *
+   * Only the click helper is removed: the AUMID key stays valid for an
+   * installed plugin and clearing history happens on disposal. The owner check
+   * makes the call a no-op for a key another program owns.
+   */
+  async unregister(): Promise<boolean> {
+    if (this.platform !== 'win32') return false
+    try {
+      if (!(await this.ownsClickKey()) || this.clickConflicted) return false
+      const outcome = await this.runProcess({
+        file: this.regPath,
+        args: ['delete', `HKCU\\Software\\Classes\\${CLICK_SCHEME}`, '/f'],
+        timeoutMs: REGISTRY_TIMEOUT_MS,
+      })
+      if (outcome.kind !== 'ok') return false
+      this.clickOk = false
+      this.clickFailedAt = 0
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** Apply every write, then read each one back and compare exactly. */
